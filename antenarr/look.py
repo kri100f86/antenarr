@@ -198,13 +198,16 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
 .empty .btn{margin-top:6px}
 
 /* Sign in */
-.gate{display:grid;min-height:100vh;place-items:center;padding:24px;background:radial-gradient(700px 420px at 50% 22%,rgba(var(--a-rgb),.11),transparent 70%)}
+.gate{display:flex;flex-direction:column;min-height:100vh;align-items:center;justify-content:center;gap:16px;padding:24px;background:radial-gradient(700px 420px at 50% 22%,rgba(var(--a-rgb),.11),transparent 70%)}
 .gate .box{width:100%;max-width:370px;display:flex;flex-direction:column;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px}
 .gate .brand{flex-direction:column;padding:0;font-size:22px;gap:12px}
 .gate .brand img{width:52px;height:52px;border-radius:12px}
 .gate p{color:var(--muted);text-align:center;font-size:14px}
 .gate .err{margin:0}
 .gate .btn{min-height:44px}
+.about{margin-top:32px;padding-top:14px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted);text-align:center}
+.about a{display:inline-block;padding:6px 0;text-decoration:underline}
+.gate .about{margin:0;padding:0;border:0}
 
 @media (min-width:1101px){.channels{max-height:800px}}
 @media (max-width:1380px){.tiles.n6{grid-template-columns:repeat(3,minmax(0,1fr))}}

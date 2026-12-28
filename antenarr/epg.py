@@ -18,7 +18,7 @@ NOT_FILM_WORD = re.compile(r"\b(series|mini-?series|episode|soap|sitcom|document
 BARE = ("drama", "komödie", "abenteuer", "action", "krimi", "romanze", "fantasy", "science-fiction", "sci-fi",
         "drame", "comédie", "policier", "aventure", "romance", "fantastique", "suspense")
 SEASON = re.compile(r"\bS\d+\W*E\d+", re.I)
-FORMAT = 4  # the data in films.json changed: read the guide again
+FORMAT = 5  # the data in films.json changed: read the guide again
 # the largest real guides tried are about 150 MB of XML and 10 kB for one programme
 MAX_BYTES = 300 * 1024 * 1024  # of the file as downloaded
 MAX_UNPACKED = 1024 * 1024 * 1024  # of the XML in it
@@ -305,6 +305,9 @@ def _parse(selected):
                     "title": re.sub(r"^(Spielfilm|Film|Movie):\s+", "", title),
                     "year": int(named[1]) if named else int(year.group()) if year else None,
                     "dir": [d.text.strip() for d in el.findall("credits/director") if d.text],
+                    # "Character - Actor", as many guides write it, or the role in XMLTV's attribute
+                    "cast": [" - ".join(x for x in (a.get("role"), a.text.strip()) if x)[:120]
+                             for a in el.findall("credits/actor")[:12] if a.text],
                     "cat": ", ".join(dict.fromkeys(c for x in el.findall("category") if (c := (x.text or "").strip()) and c.lower() not in PLAIN))[:60],
                     "text": shorten(el.findtext("desc") or "")}
         out.append((start, order[channel], film))

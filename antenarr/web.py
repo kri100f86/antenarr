@@ -11,6 +11,7 @@ from .match import norm
 from .servers import KINDS, reason, scrub
 
 NAME = "Antenarr"
+SOURCE = "https://github.com/kri100f86/antenarr"  # the public repository, linked in the footer
 log = logging.getLogger("antenarr")
 e = lambda v: html.escape(str(v if v is not None else ""), quote=True)
 SESSIONS = {}  # session id -> (expiry, form token, latest expiry)
@@ -169,9 +170,15 @@ def document(title, body, head=""):
             f'<body {words}>{SPRITE}{body}<script>{JS}</script></body></html>')
 
 
+def footer():
+    """Under every page: where the code is. Neither the new tab nor GitHub learns the panel's address."""
+    return (f'<footer class="about">{NAME} · <a href="{SOURCE}" target="_blank" rel="noopener noreferrer">'
+            f'{e(t("Source code on GitHub"))}</a></footer>')
+
+
 def small_page(title, box):
     """A page without the menu: sign-in and errors."""
-    return document(f"{title} · {NAME}", f'<main class="gate">{box}</main>')
+    return document(f"{title} · {NAME}", f'<main class="gate">{box}{footer()}</main>')
 
 
 def connections(cfg, engine):
@@ -209,7 +216,7 @@ def page(engine, token, path, title, name, body, top="", head=""):
         f'<aside class="side"><a class="brand" href="/">{brand()}</a><nav>{side}</nav>'
         f'<div class="foot">{connections(config.load(), engine)}<form method="post" action="/logout">{hidden("token", token)}'
         f'<button class="btn logout">{icon("out")}{e(t("Log out"))}</button></form></div></aside><main class="main"><div class="top">'
-        f'<h1>{icon(name)}{e(title)}</h1><span class="grow"></span>{top}</div>{body}</main><nav class="tabs">{tabs}</nav>'), head)
+        f'<h1>{icon(name)}{e(title)}</h1><span class="grow"></span>{top}</div>{body}{footer()}</main><nav class="tabs">{tabs}</nav>'), head)
 
 
 def section(key, name, title, count, body):

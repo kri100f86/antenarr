@@ -230,6 +230,8 @@ def fake_radarr(h, path, q, body):
         if found and q.get("languageId") == "12":
             found = dict(found, title=s.polish.get(found["tmdbId"], found["title"]))
         return h.send([found] if found else [])
+    if path == "/filmy/api/v3/credit":
+        return h.send(getattr(s, "credits", {}).get(int(q["movieId"]), []))
     if path == "/filmy/api/v3/movie" and h.command == "POST":
         new = json.loads(body)
         SLEEP(0.05)
@@ -979,6 +981,18 @@ class PanelTest(Base):
             self.assertNotIn("Pierwszy", r.text)
         self.assertEqual(self.ask("GET", "/poster/plex/11").status, 401)
 
+    def test_footer_links_the_source_on_every_page(self):
+        link = '<a href="https://github.com/kri100f86/antenarr" target="_blank" rel="noopener noreferrer">'
+        for language, text in (("pl", "Kod źródłowy na GitHubie"), ("en", "Source code on GitHub")):
+            cfg = config.load()
+            cfg["language"] = language
+            config.save(cfg)
+            self.cookie = None
+            self.assertIn(link + text, self.ask("GET", "/").text)  # the sign-in page
+            self.login()
+            for path in ("/", "/missing", "/settings"):
+                self.assertEqual(self.ask("GET", path).text.count(link + text), 1, path)
+
     def test_views(self):
         self.engine.run()
         self.login()
@@ -1316,6 +1330,20 @@ class RadarrTest(Base):
         for entry in self.engine.radarr.data["films"].values():
             entry[field] -= seconds
 
+    def test_cast_of_the_guide_confirms_a_film(self):
+        self.tv.data = programme(self.now).replace("<director>Ktoś Inny</director>".encode(), (
+            "<director>Ktoś Inny</director><actor>Kassie - Maria Zet</actor><actor role=\"Bruno\">Jan Lis</actor>").encode())
+        self.radarr.found = {"Nieobecny 2011": [movie(77, "The Absent", 2011, overview="Kassie and Bruno wait.")]}
+        self.on()
+        self.engine.run()
+        entry = self.engine.radarr.data["films"]["Nieobecny|2011"]
+        self.assertEqual([(m["tmdb"], m["sure"]) for m in entry["items"]], [(77, True)])
+        # films judged by older rules are searched again
+        del entry["rules"]
+        self.asked()
+        self.engine.run()
+        self.assertTrue(self.asked())
+
     def test_off_by_default(self):
         self.assertFalse(config.DEFAULTS["radarr"]["on"])
         self.on(on=False)
@@ -1629,6 +1657,92 @@ class RadarrTest(Base):
         self.assertNotIn(KEY["radarr"], read("radarr.json").decode())
 
 
+class Answers:
+    """Radarr for the matching alone: searched text -> films, and the people of library films."""
+
+    def __init__(self, found, credits=None):
+        self.found, self.credits, self.asked = found, credits or {}, []
+
+    def lookup(self, term):
+        self.asked.append(term)
+        return self.found.get(term, [])
+
+    def find(self, tmdb, **params):
+        return None
+
+    def items(self, path, movieId):
+        return self.credits[movieId]
+
+
+def director(name):
+    return [{"type": "crew", "job": "Director", "personName": name}]
+
+
+class MatchingTest(unittest.TestCase):
+    """The people of the TV guide tell which film it is, also when the titles are in different languages."""
+
+    def guide(self, title="Świąteczny list", year=2020, directors=(), cast=("Kassie Nowak - Maria Zet", "Bruno - Luke Perry")):
+        return {"title": title, "year": year, "dir": list(directors), "cast": list(cast)}
+
+    def judged(self, film, found, **credits):
+        server = Answers({f"{film['title']} {film['year']}": found}, {int(k[1:]): v for k, v in credits.items()})
+        return [(m["tmdb"], m["sure"]) for m in radarr.candidates(server, film)]
+
+    def test_two_names_in_the_description_make_it_certain(self):
+        other = movie(2, "Another Letter", 2020, overview="Kassie finds an old letter.")
+        right = movie(1, "The Letter", 2020, overview="Kassie and Bruno wait for a letter.")
+        self.assertEqual(self.judged(self.guide(), [other, right]), [(1, True), (2, False)])
+
+    def test_one_name_is_not_enough(self):
+        for text in ("Kassie finds a letter.", "A drama with Luke Perry.", "A woman and a man in christmas town.",
+                     "kassie and bruno in lower case"):
+            self.assertEqual(self.judged(self.guide(), [movie(1, "The Letter", 2020, overview=text)]), [(1, False)], text)
+        self.assertEqual(self.judged(self.guide(), [movie(1, "The Letter", 2020, overview="Luke Perry meets Kassie.")]), [(1, True)])
+
+    def test_words_of_the_title_are_not_names(self):
+        film = self.guide("Janosik Perry", cast=["Janosik - Marek Perepeczko", "Perry - Ewa Lem"])
+        self.assertEqual(self.judged(film, [movie(1, "The Outlaw", 2020, overview="Janosik and Perry.")]), [(1, False)])
+
+    def test_two_films_confirmed_leave_the_choice(self):
+        text = "Kassie and Bruno wait for a letter."
+        found = [movie(1, "The Letter", 2020, overview=text), movie(2, "A Letter", 2020, overview=text)]
+        self.assertEqual(self.judged(self.guide(), found), [(1, False), (2, False)])
+
+    def test_title_and_people_that_disagree_leave_the_choice(self):
+        found = [movie(1, "Świąteczny list", 2020), movie(2, "The Letter", 2020, overview="Kassie and Bruno.")]
+        self.assertEqual(sum(sure for _, sure in self.judged(self.guide(), found)), 2)
+
+    def test_people_choose_among_films_of_one_title(self):
+        found = [movie(1, "Świąteczny list", 2020), movie(2, "Świąteczny list", 2020, overview="Kassie and Bruno.")]
+        self.assertEqual(self.judged(self.guide(), found), [(2, True), (1, False)])
+
+    def test_director_of_a_library_film(self):
+        film, found = self.guide(directors=["Anna Żak"], cast=[]), [movie(1, "The Letter", 2020, id=5)]
+        self.assertEqual(self.judged(film, found, m5=director("Anna Zak")), [(1, True)])
+        self.assertEqual(self.judged(film, found, m5=director("Jan Kos")), [(1, False)])
+        same_title = [movie(1, "Świąteczny list", 2020, id=5)]
+        self.assertEqual(self.judged(film, same_title, m5=director("Jan Kos")), [(1, False)])
+        self.assertEqual(self.judged(film, same_title, m5=[]), [(1, True)])
+
+    def test_another_part_of_a_series_is_not_certain(self):
+        found = [movie(1, "The Letter", 2020, overview="Kassie and Bruno.")]
+        self.assertEqual(self.judged(self.guide("Świąteczny list 2"), found), [(1, False)])
+        second = [movie(1, "The Letter II", 2020, overview="Kassie and Bruno.")]
+        self.assertEqual(self.judged(self.guide("Świąteczny list 2"), second), [(1, True)])
+
+    def test_parts_of_the_title_are_searched_when_the_whole_gives_nothing(self):
+        film = self.guide("Redbad: Droga wojownika", directors=["Roel Reiné"])
+        found = {"Redbad": [movie(1, "Redbad", 2020, id=5), movie(2, "Redbad Two", 2020, id=6)]}
+        server = Answers(found, {5: director("Roel Reiné"), 6: director("Jan Kos")})
+        self.assertEqual([(m["tmdb"], m["sure"]) for m in radarr.candidates(server, film)], [(1, True)])
+        self.assertEqual(server.asked, ["Redbad: Droga wojownika 2020", "Redbad: Droga wojownika", "Redbad", "Droga wojownika"])
+
+    def test_without_a_year_nothing_is_certain(self):
+        film = self.guide(year=None)
+        server = Answers({film["title"]: [movie(1, "Świąteczny list", 2020, overview="Kassie and Bruno.")]})
+        self.assertEqual([m["sure"] for m in radarr.candidates(server, film)], [False])
+
+
 class DetailsTest(Base):
     """Ratings, posters and links in "Missing". A separate server plays TMDB."""
     ART = "abcDEF123456_-x.jpg"
@@ -1675,7 +1789,7 @@ class DetailsTest(Base):
             self.assertIn(text, page)
         for text in ("niepewne", "unsure", "Szukaj:", "image.tmdb.org"):
             self.assertNotIn(text, page)
-        out = re.findall(r'<a href="https://[^>]*>', page)
+        out = re.findall(r'<a href="https://[^>]*>', page.partition("<footer")[0])
         self.assertEqual((len(out), {'target="_blank" rel="noopener noreferrer"' in a for a in out}), (5, {True}))
 
     def test_uncertain_film_is_marked(self):

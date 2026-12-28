@@ -303,6 +303,7 @@ PL = {
     'Set a panel password. At least 8 characters.': 'Ustaw hasło do panelu. Co najmniej 8 znaków.',
     'Enter the panel password.': 'Podaj hasło do panelu.',
     'Sign in': 'Logowanie',
+    'Source code on GitHub': 'Kod źródłowy na GitHubie',
     'New password': 'Nowe hasło',
     'Save and enter': 'Zapisz i wejdź',
     'Enter': 'Wejdź',

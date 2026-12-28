@@ -12,7 +12,7 @@ def norm(text):
     return " ".join(ROMAN.get(w, w) for w in words)
 
 
-def _plain(name):
+def plain(name):
     """A name without diacritics, for comparing."""
     s = unicodedata.normalize("NFKD", norm(name).replace("ł", "l").replace("ø", "o"))
     return "".join(c for c in s if not unicodedata.combining(c))
@@ -23,7 +23,7 @@ def same_director(epg, lib):
     if not epg or not lib:
         return True
     return any(a.split()[-1:] == b.split()[-1:] or difflib.SequenceMatcher(None, a, b).ratio() >= 0.6
-               for a in map(_plain, epg) for b in map(_plain, lib))
+               for a in map(plain, epg) for b in map(plain, lib))
 
 
 def matcher(library, known=None):
