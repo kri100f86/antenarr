@@ -2,15 +2,16 @@
 import copy, json, logging, re, threading, time, urllib.error
 
 from . import config, details, i18n
+from .directors import Directors
 from .match import norm, plain, same_director
 from .servers import Server, reason
 
 log = logging.getLogger("antenarr")
 FILE = "radarr.json"  # remembered answers
-WEEK, HOUR = 7 * 86400, 3600
+DAY, WEEK, HOUR = 86400, 7 * 86400, 3600
 ROUND = 90  # seconds for one round of searching; the other films in the next one
 SHOWN = 6  # at most this many candidates
-RULES = 2  # how candidates are judged has changed: search again for the remembered films
+RULES = 3  # how candidates are judged has changed: search again for the remembered films
 # words that a TV guide writes in a character's name, or a description with a capital letter, and that are not names
 NOT_NAMES = frozenset("""agent april aunt baby big boss boy brother captain chef christmas claus coach colonel dad daughter
 det detective doctor father frau general girl grandma grandpa herr inspector judge june king lady lieutenant little lord
@@ -141,20 +142,34 @@ def described(f, text):
     return len(actors) + len(characters) > 1
 
 
-def proof(server, f, m):
+def person(name):
+    """A name to compare: the order of its words, initials and "jr" do not matter."""
+    return frozenset(w for w in plain(name).split() if len(w) > 1 and w not in ("jr", "sr") and not w.isdecimal())
+
+
+def directed(f, directors):
+    """True: the guide and these directors name the same person. False: someone else. None: no data, or too alike to tell."""
+    if not (f.get("dir") and directors):
+        return None
+    if {person(x) for x in f["dir"]} & {person(x) for x in directors} - {frozenset()}:
+        return True
+    return None if same_director(f["dir"], directors) else False
+
+
+def proof(server, f, m, by=()):
     """What the people say about whether the Radarr film m is the film f. True: they agree. False: another director.
-    None: nothing either way. Radarr tells the people only of films in its library."""
+    None: nothing either way. Radarr tells the people only of films in its library; of another film, by are the
+    directors from Radarr's metadata server, which alone can only speak against it here (see candidates)."""
     if m.get("id"):
         people = server.items("credit", movieId=m["id"])
-        directors = [str(x["personName"]) for x in people if x.get("job") == "Director" and x.get("personName")]
-        if f.get("dir") and directors:
-            if {plain(x) for x in f["dir"]} & {plain(x) for x in directors}:
-                return True
-            if not same_director(f["dir"], directors):
-                return False
+        told = directed(f, [str(x["personName"]) for x in people if x.get("job") == "Director" and x.get("personName")])
+        if told is not None:
+            return told
         actors = {plain(x["personName"]) for x in people if x.get("type") == "cast" and x.get("personName")}
         if len(actors & {plain(x) for _, x in cast(f)}) > 1:
             return True
+    elif directed(f, by) is False:
+        return False
     return described(f, m.get("overview")) or None
 
 
@@ -168,13 +183,23 @@ def parts(title):
     return [x for x in (p.strip() for p in re.split(r":| [-–] ", title, maxsplit=1)) if len(x) > 3 and x != title]
 
 
-def candidates(server, f):
+def long_enough(f, run):
+    """Whether a showing fits a film of this running time: not a short, and not longer than the showing."""
+    return not run or not f.get("stop") or 40 <= run <= (f["stop"] - f["start"]) / 60 + 10
+
+
+def candidates(server, f, directors=None):
     """Films from Radarr's search that may be the film f. Certain: the title and year fit, or the people of the TV
-    guide agree for one of them. Without a year in the guide none is certain."""
+    guide agree for one of them. Without a year in the guide none is certain. directors: tells who directed the films
+    outside Radarr's library, {number: (names, running time)}."""
     name, year, found = norm(f["title"]).replace(" ", ""), f["year"], {}
 
     def search(term, whole=True):
-        for m in server.lookup(term):
+        results = server.lookup(term)
+        outside = [m["tmdbId"] for m in results if not m.get("id") and isinstance(m.get("tmdbId"), int) and m["tmdbId"] > 0
+                   and any(y and abs(y - year) <= 1 for y in (m.get("year"), m.get("secondaryYear")))] if year else []
+        told = directors(outside) if directors and outside and f.get("dir") else {}
+        for m in results:
             tmdb, years = m.get("tmdbId"), [y for y in (m.get("year"), m.get("secondaryYear")) if y]
             if not isinstance(tmdb, int) or tmdb <= 0 or tmdb in found:
                 continue
@@ -184,15 +209,18 @@ def candidates(server, f):
             # the Polish title comes from translations; Radarr gives it only for its own films
             if m.get("id") and year and not ok and i18n.language() == "pl":
                 ok = name in titles(server.find(tmdb, languageId=POLISH) or {})
-            people = proof(server, f, m) if year else None
+            by, run = ([], 0) if m.get("id") else told.get(tmdb, ([], 0))
+            people = proof(server, f, m, by) if year else None
             if people is False and not whole:  # found by a part of the title only, and by someone else
                 continue
             found[tmdb] = {"tmdb": tmdb, "t": str(m.get("title") or "")[:200], "o": str(m.get("originalTitle") or "")[:200],
                            "y": m.get("year") or None, "text": str(m.get("overview") or "")[:280], "state": state(m), "info": details.info(m),
                            "sure": ok and people is not False,
                            "off": min((abs(y - year) for y in years), default=9) if year else 0,
+                           "people": bool(people), "run": run or m.get("runtime"),
+                           "director": bool(year) and (directed(f, by) is True or bool(m.get("id")) and people is True),
                            # the same people in another part of a series do not make it this film
-                           "people": bool(people) and numbered(f["title"]) in (numbered(m.get("title")), numbered(m.get("originalTitle")))}
+                           "part": numbered(f["title"]) in (numbered(m.get("title")), numbered(m.get("originalTitle")))}
 
     # once more without the year, because the guide may be off by one
     for term in ([f"{f['title']} {year}"] if year else []) + [f["title"]]:
@@ -202,16 +230,21 @@ def candidates(server, f):
     if year and not found:
         for part in parts(f["title"]):
             search(part, whole=False)
-    agreed = [m for m in found.values() if m["people"]]
+    # the director from outside the library confirms a film only when no other film found is by them: one person
+    # makes many films, and the search may give another of them, or a short about this one
+    by_director = [m for m in found.values() if m["director"] and m["part"]]
+    if len(by_director) == 1 and long_enough(f, by_director[0]["run"]):
+        by_director[0]["people"] = True
+    agreed = [m for m in found.values() if m["people"] and m["part"]]
     agreed = [m for m in agreed if not m["off"]] or agreed
     if len(agreed) == 1:
         if agreed[0]["sure"]:  # the title fits more than one film: the people tell which
             for m in found.values():
                 m["sure"] = False
         agreed[0]["sure"] = True  # another film with the title alone stays sure too, and then the user chooses
-    out = sorted(found.values(), key=lambda m: (not m["sure"], not m["people"], m["off"]))[:SHOWN]
+    out = sorted(found.values(), key=lambda m: (not m["sure"], not (m["people"] and m["part"]), m["off"]))[:SHOWN]
     for m in out:
-        del m["people"]
+        del m["people"], m["director"], m["part"], m["run"]
     return out
 
 
@@ -222,6 +255,7 @@ class Memory:
         self.lock, self.adding = threading.Lock(), threading.Lock()
         self.data = {"url": "", "films": {}, **config.load_json(FILE, {})}
         self.error, self.name = "", ""  # result of the last connection
+        self.directors = Directors(self.lock)
 
     def save(self):
         with self.lock:
@@ -265,6 +299,7 @@ class Memory:
             if self.data["url"] != url:
                 self.data = {"url": url, "films": {}}
             films = self.data["films"]
+            self.directors.use(self.data.setdefault("directors", {}))
             for key in [k for k, x in films.items() if k not in airing and x["at"] < now - 2 * WEEK]:
                 del films[key]
         busy = lambda: stop() or time.monotonic() > end
@@ -277,7 +312,8 @@ class Memory:
                 if busy():
                     break
                 try:
-                    items, bad = candidates(server, f), 0
+                    missed = self.directors.missed
+                    items, bad = candidates(server, f, self.directors), 0
                 except Exception as ex:
                     if lost(ex):
                         raise
@@ -288,8 +324,9 @@ class Memory:
                     if bad == 3:
                         raise
                     continue
-                with self.lock:
-                    films[film_key(f)] = {"at": now, "seen": now, "items": items, "rules": RULES}
+                with self.lock:  # judged without the directors it needed: again tomorrow
+                    at = now if self.directors.missed == missed else now - WEEK + DAY
+                    films[film_key(f)] = {"at": at, "seen": now, "items": items, "rules": RULES}
                 new |= {m["tmdb"] for m in items if m["sure"]}
             for f in missing:
                 entry = films.get(film_key(f))

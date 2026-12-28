@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from antenarr import __main__, art, config, details, epg, i18n, logos, migrate, net, radarr, servers, web  # noqa: E402
+from antenarr import __main__, art, config, details, directors, epg, i18n, logos, migrate, net, radarr, servers, web  # noqa: E402
 from antenarr.engine import Engine, windows  # noqa: E402
 
 KEY = {"plex": "TAJNY-plex-1", "jellyfin": "TAJNY-jelly-2", "radarr": "TAJNY-radarr-3"}  # ask() checks that none of this reaches the browser
@@ -21,6 +21,7 @@ JPEG = b"\xff\xd8\xff\xe0" + b"x" * 500
 SLEEP = time.sleep
 SAVED_PASSWORD = web.hash_password(PASSWORD)
 STATE_BEFORE = config.STATE_DIR
+directors.URL = ""  # no test asks the real server of Radarr; some start a fake one
 
 
 def setUpModule():
@@ -241,6 +242,17 @@ def fake_radarr(h, path, q, body):
         s.movies[new["tmdbId"]] = dict(new, id=len(s.movies) + 1, hasFile=False)
         return h.send(new, status=201)
     h.send({}, status=404)
+
+
+def fake_metadata(h, path, q, body):
+    """Radarr's metadata server. s.films: tmdb -> (director, running time), s.got: the bodies, s.reply: another answer."""
+    s = h.server
+    s.got.append(json.loads(body))
+    if s.reply is not None:
+        return h.send(s.reply)
+    h.send([{"TmdbId": n, "Runtime": s.films[n][1], "Credits": {"Cast": [], "Crew": [
+        {"Name": "Ktoś Od Zdjęć", "Job": "Director of Photography"}, {"Name": s.films[n][0], "Job": "Director"}]}}
+            for n in s.got[-1] if n in s.films])
 
 
 def programme(now, extra=""):
@@ -1330,6 +1342,34 @@ class RadarrTest(Base):
         for entry in self.engine.radarr.data["films"].values():
             entry[field] -= seconds
 
+    def test_director_from_radarrs_metadata_server(self):
+        meta = start(fake_metadata, films={77: ("Ktoś Inny", 90)}, got=[], reply=None)
+        self.addCleanup(meta.server_close)
+        self.addCleanup(meta.shutdown)
+        self.radarr.found = {"Nieobecny 2011": [movie(77, "The Absent", 2011)]}
+        self.tv.data = programme(self.now)
+        self.on()
+        judged = lambda: self.engine.radarr.data["films"]["Nieobecny|2011"]
+        with mock.patch.object(directors, "URL", "http://127.0.0.1:1/v1/movie/bulk"):
+            with self.assertLogs("antenarr", "WARNING"):
+                self.engine.run()
+        # nobody answers: judged as without it, nothing shown as an error, and searched again tomorrow
+        self.assertEqual([(m["tmdb"], m["sure"]) for m in judged()["items"]], [(77, False)])
+        self.assertEqual(self.engine.radarr.error, "")
+        self.assertNotIn("failed", judged())
+        self.assertLess(judged()["at"], time.time() - radarr.WEEK + radarr.DAY + 60)
+        self.stale("at", radarr.DAY + 60)
+        self.engine.radarr = radarr.Memory()
+        self.engine.radarr.data = json.loads(read("radarr.json"))
+        for entry in self.engine.radarr.data["films"].values():
+            entry["at"] -= radarr.DAY + 60
+        with mock.patch.object(directors, "URL", meta.url + "/v1/movie/bulk"):
+            self.engine.run()
+        self.assertEqual([(m["tmdb"], m["sure"]) for m in judged()["items"]], [(77, True)])
+        self.assertGreater(judged()["at"], time.time() - 60)
+        self.assertEqual(meta.got, [[77]])
+        self.assertEqual(json.loads(read("radarr.json"))["directors"]["77"][:2], [["Ktoś Inny"], 90])
+
     def test_cast_of_the_guide_confirms_a_film(self):
         self.tv.data = programme(self.now).replace("<director>Ktoś Inny</director>".encode(), (
             "<director>Ktoś Inny</director><actor>Kassie - Maria Zet</actor><actor role=\"Bruno\">Jan Lis</actor>").encode())
@@ -1653,7 +1693,7 @@ class RadarrTest(Base):
         self.on(url=self.radarr.url)
         self.assertEqual(self.engine.radarr.known(config.load()), {})
         self.engine.radarr.update(config.load(), airing, [], False, lambda: False)
-        self.assertEqual(self.engine.radarr.data, {"url": self.radarr.url, "films": {}})
+        self.assertEqual(self.engine.radarr.data, {"url": self.radarr.url, "films": {}, "directors": {}})
         self.assertNotIn(KEY["radarr"], read("radarr.json").decode())
 
 
@@ -1741,6 +1781,110 @@ class MatchingTest(unittest.TestCase):
         film = self.guide(year=None)
         server = Answers({film["title"]: [movie(1, "Świąteczny list", 2020, overview="Kassie and Bruno.")]})
         self.assertEqual([m["sure"] for m in radarr.candidates(server, film)], [False])
+
+    def told(self, film, found, **films):
+        """Like judged, with the directors of films outside the library: m1=("name", running time)."""
+        server, self.numbers = Answers({f"{film['title']} {film['year']}": found}), []
+
+        def ask(numbers):
+            self.numbers += numbers
+            return {int(k[1:]): ([v[0]], v[1]) for k, v in films.items() if int(k[1:]) in numbers}
+        return [(m["tmdb"], m["sure"]) for m in radarr.candidates(server, film, ask)]
+
+    def test_director_of_a_film_outside_the_library(self):
+        film = self.guide(directors=["Anna Żak"], cast=[])
+        found = [movie(1, "The Letter", 2020), movie(2, "Another Letter", 2021)]
+        self.assertEqual(self.told(film, found, m1=("Zak Anna", 90), m2=("Jan Kos", 90)), [(1, True), (2, False)])
+        self.assertEqual(self.told(film, found), [(1, False), (2, False)])  # nothing told: as without the server
+        # one person made both: the director does not tell which
+        self.assertEqual(self.told(film, found, m1=("Anna Zak", 90), m2=("Anna Zak", 90)), [(1, False), (2, False)])
+        # the title and the year fit, but another director made it
+        same_title = [movie(1, "Świąteczny list", 2020)]
+        self.assertEqual(self.told(film, same_title), [(1, True)])
+        self.assertEqual(self.told(film, same_title, m1=("Jan Kos", 90)), [(1, False)])
+        self.assertEqual(self.told(self.guide("Świąteczny list 2", directors=["Anna Żak"], cast=[]), found[:1],
+                                   m1=("Anna Zak", 90)), [(1, False)])
+
+    def test_director_does_not_confirm_a_short_or_a_longer_film(self):
+        film = dict(self.guide(directors=["Anna Żak"], cast=[]), start=0, stop=100 * 60)
+        for run, sure in ((0, True), (90, True), (110, True), (20, False), (150, False)):
+            self.assertEqual(self.told(film, [movie(1, "The Letter", 2020)], m1=("Anna Zak", run)), [(1, sure)], run)
+
+    def test_only_films_that_need_it_are_asked_about(self):
+        found = [movie(1, "The Letter", 2020), movie(2, "An Old Letter", 1990), movie(3, "My Letter", 2020, id=5)]
+        server = Answers({"Świąteczny list 2020": found}, {5: director("Jan Kos")})
+        asked = []
+        radarr.candidates(server, self.guide(cast=[]), lambda numbers: asked.append(numbers) or {})
+        self.assertEqual(asked, [])  # the guide names no director
+        radarr.candidates(server, self.guide(directors=["Anna Żak"]), lambda numbers: asked.append(numbers) or {})
+        self.assertEqual(asked, [[1]])
+
+
+class DirectorsTest(unittest.TestCase):
+    """The client of Radarr's metadata server: only a help, so whatever the server does, it never raises."""
+
+    def setUp(self):
+        self.server = start(fake_metadata, films={n: (f"Osoba {n}", 90) for n in range(1, 60)}, got=[], reply=None)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        patcher = mock.patch.object(directors, "URL", self.server.url + "/v1/movie/bulk")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_only_numbers_are_sent_and_the_answers_are_remembered(self):
+        ask = directors.Directors()
+        self.assertEqual(ask([2, 3, 2, 99]), {2: (["Osoba 2"], 90), 3: (["Osoba 3"], 90), 99: ([], 0)})
+        self.assertEqual(self.server.got, [[2, 3, 99]])
+        self.assertEqual([(m, p, "X-Api-Key" in h, "Cookie" in h) for m, p, h in self.server.seen],
+                         [("POST", "/v1/movie/bulk", False, False)])
+        self.assertEqual(ask([3, 99]), {3: (["Osoba 3"], 90), 99: ([], 0)})
+        self.assertEqual(len(self.server.got), 1)
+        kept = json.loads(json.dumps(ask.kept))  # as saved and loaded again
+        kept["3"][2] -= directors.EMPTY + 1
+        kept["99"][2] -= directors.EMPTY + 1
+        again = directors.Directors()
+        again.use(kept)
+        again([2, 3, 99])
+        self.assertEqual(self.server.got[-1], [99])  # an answer without a director is asked again sooner
+        kept["3"][2] -= directors.KEPT
+        again.use(kept)
+        self.assertNotIn("3", kept)
+
+    def test_many_films_go_in_batches(self):
+        self.assertEqual(len(directors.Directors()(list(range(1, 46)))), 45)
+        self.assertEqual([len(x) for x in self.server.got], [20, 20, 5])
+
+    def test_a_server_that_fails_or_changes_is_left_alone(self):
+        def check(why):
+            ask = directors.Directors()
+            with self.assertLogs("antenarr", "WARNING"):
+                self.assertEqual(ask([1]), {}, why)
+            self.assertEqual((ask.missed, ask.kept), (1, {}), why)
+            sent = len(self.server.got), len(self.server.seen)
+            self.assertEqual((ask([1]), ask.missed), ({}, 2), why)  # not asked again for a while
+            self.assertEqual((len(self.server.got), len(self.server.seen)), sent, why)
+            ask.pause = 0
+            return ask
+
+        for reply in ({"films": []}, "tekst", [1, 2], [{"tmdbId": 1}], [{"TmdbId": 1, "Credits": None}], b"<html>"):
+            self.server.reply = reply
+            check(reply)
+        self.server.reply = None
+        for status in (404, 500):
+            self.server.fail = [("POST", "bulk", status)]
+            ask = check(status)
+        self.server.fail = []
+        self.assertEqual(ask([1]), {1: (["Osoba 1"], 90)})  # the server is back
+        self.server.redirect = self.server.url + "/elsewhere"
+        check("redirect")
+        self.assertNotIn("elsewhere/v1", "".join(p for _, p, _ in self.server.seen if not p.startswith("/v1")))
+        self.server.redirect = None
+        with mock.patch.object(directors, "MOST", 50):
+            check("too big")
+        with mock.patch.object(directors, "URL", "http://127.0.0.1:1/v1/movie/bulk"):
+            check("nobody there")
+        with mock.patch.object(directors, "URL", "nonsense"):
+            check("not an address")
 
 
 class DetailsTest(Base):

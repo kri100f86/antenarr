@@ -49,7 +49,7 @@ All films, channels and posters here are made up (sample data).
 - **Web panel** (port 8484): what is on, what is missing from your library, settings, server status. Works on a phone too, also as a home screen icon.
 - **Appearance:** the default orange look, or turquoise, chosen in **Settings**.
 - **Channel logos** next to films in the panel, taken from the TV guide file (when the logo is on the same site as the guide).
-- **Missing films:** each one comes with its description and genre from the TV guide and links to IMDb and TMDB (in Polish also Filmweb). With Radarr switched on you also get a poster, running time, original title, ratings (IMDb, TMDB, Trakt, Rotten Tomatoes, Metacritic), a trailer and sorting by rating. A match is certain when the title and year fit, or when the people agree: the guide's characters and actors are named in the film's description, or, for a film in Radarr, its director or cast is the same. When one film matches but it is not certain, the panel says so. When several or none match, you get search links only.
+- **Missing films:** each one comes with its description and genre from the TV guide and links to IMDb and TMDB (in Polish also Filmweb). With Radarr switched on you also get a poster, running time, original title, ratings (IMDb, TMDB, Trakt, Rotten Tomatoes, Metacritic), a trailer and sorting by rating. A match is certain when the title and year fit, or when the people agree: the guide's characters and actors are named in the film's description, or its director or cast is the same. For a film that is not in your Radarr, the director comes from [Radarr's metadata server](#radarrs-metadata-server) and confirms a film only when no other film found is by that person; another director means the match is not certain. When one film matches but it is not certain, the panel says so. When several or none match, you get search links only.
 - **Radarr** (optional, off by default): an "Add to Radarr" button next to missing films, plus the state of the film in Radarr. Nothing is added by itself, and when several films match, you pick the right one. Films you have under a different title are recognised by their TMDB number and shown in the rows.
 - **Home page:** in Settings you tick what the panel's front page shows: number tiles and each row. This changes only the Antenarr view, never the collections in Plex and Jellyfin.
 - **Channels, rows and their names, number of days, refresh interval:** all set in the panel.
@@ -161,6 +161,12 @@ To update: `git pull`, then `./proxmox-lxc.sh update 150` (your container number
 5. In English, also enter the address of your XMLTV TV guide, save, and pick your channels.
 
 After saving the Radarr address and key, also choose a quality profile and folder. Radarr's search checks TV titles one by one, so the first time the list fills up over a dozen minutes or so. Answers are remembered for a week. Ratings and links come from Radarr, with no extra accounts. The panel downloads small posters from `image.tmdb.org`, keeps them in its state folder (`tmdb-…` files) and serves them to the browser only after sign-in.
+
+### Radarr's metadata server
+
+Radarr says who made only the films in your library. For other candidate films Antenarr asks `api.radarr.video`, the server Radarr itself gets film data from, who directed them. It does so only with Radarr switched on and only for films whose TV guide entry names a director. Only the TMDB numbers of the candidates are sent (and, as with any connection, your public IP address is visible to that server): no titles, nothing else from your guide or settings, no account or key. Answers are remembered for 30 days.
+
+This is an internal, undocumented service of the Radarr project, so it may change or stop working at any time. Matching then goes on without it: fewer matches are certain, nothing else changes.
 
 ## Language
 
