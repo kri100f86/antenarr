@@ -26,6 +26,8 @@ Antenarr builds collections in Plex and Jellyfin with films that:
 
 and that you already have on your server. It collects films only, not series or TV shows.
 
+Every collection gets its own poster, with text in English whatever the language of the panel. The poster of the last-days row follows the number of days you set. Antenarr replaces only the server's automatic picture: a poster you choose yourself is left as it is.
+
 <img src="docs/screenshots/plex-rows.jpg" width="800" alt="A Plex home screen with three rows of film posters: on TV now, on TV today, and on TV in the last 3 days">
 
 *The rows on a Plex home screen, here with Polish names: now, today and the last 3 days. The badges on the posters come from that Plex server's own setup, not from Antenarr.*

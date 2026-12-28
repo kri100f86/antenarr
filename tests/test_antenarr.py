@@ -2,7 +2,7 @@
 
 python3 -m unittest discover -s tests -v
 """
-import ast, base64, contextlib, glob, gzip, http.client, io, json, lzma, os, re, shutil, socket, string, sys, tempfile, threading, time
+import ast, base64, contextlib, glob, gzip, hashlib, http.client, io, json, lzma, os, re, shutil, socket, string, sys, tempfile, threading, time
 import unittest, urllib.error, urllib.parse, urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from antenarr import __main__, config, details, epg, i18n, logos, migrate, net, radarr, servers, web  # noqa: E402
+from antenarr import __main__, art, config, details, epg, i18n, logos, migrate, net, radarr, servers, web  # noqa: E402
 from antenarr.engine import Engine, windows  # noqa: E402
 
 KEY = {"plex": "TAJNY-plex-1", "jellyfin": "TAJNY-jelly-2", "radarr": "TAJNY-radarr-3"}  # ask() checks that none of this reaches the browser
@@ -66,12 +66,22 @@ def start(answer, **attrs):
     s = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     s.seen, s.fail, s.redirect, s.answer = [], [], None, answer
     s.colls, s.hubs, s.next = {}, {}, 900  # hubs: collection -> places in Plex
+    s.pictures, s.uploads = {}, {}  # collection -> (type, bytes) chosen now; name -> every picture ever uploaded
     s.dvrs = 0
     for k, v in attrs.items():
         setattr(s, k, v)
     s.url = f"http://127.0.0.1:{s.server_port}"
     threading.Thread(target=s.serve_forever, args=(0.02,), daemon=True).start()
     return s
+
+
+def name_of(data):
+    return "upload://posters/" + hashlib.sha1(data).hexdigest()
+
+
+def choose(s, cid, data, kind="image/png"):
+    """A picture of a collection, as uploaded to the fake server."""
+    s.uploads[name_of(data)] = s.pictures[cid] = kind, data
 
 
 def places(q):
@@ -103,6 +113,16 @@ def plex(h, path, q, body):
         cid = str(s.next)
         s.colls[cid] = {"ratingKey": cid, "type": "collection", "title": q["title"], "ids": q["uri"].split("/")[-1].split(",")}
         return box(Metadata=[s.colls[cid]])
+    m = re.fullmatch(r"/library/metadata/(\d+)/(posters|thumb/\d+)", path)
+    if m and m[1] in s.colls:
+        chosen = s.pictures.get(m[1])
+        if m[2] != "posters":
+            return h.send(chosen[1], chosen[0]) if chosen else h.send(b"collage " + PNG, "image/png")
+        if h.command == "POST":
+            choose(s, m[1], body, h.headers["Content-Type"])
+            return box()
+        selected = name_of(chosen[1]) if chosen else "default://"
+        return box(Metadata=[{"ratingKey": k, "selected": k == selected} for k in ["default://", *s.uploads]])
     m = re.fullmatch(r"/library/(?:collections|metadata)/(\d+)(/\w+)?(?:/(\w+))?(/move)?", path)
     if m and m[1] in s.colls:
         c = s.colls[m[1]]
@@ -117,7 +137,8 @@ def plex(h, path, q, body):
             c["ids"] += q["uri"].split("/")[-1].split(",")
         elif m[2] == "/children":
             return box(Metadata=[{"ratingKey": i} for i in c["ids"]])
-        return box(Metadata=[c])
+        return box(Metadata=[dict(c, thumb=f"/library/metadata/{m[1]}/thumb/1" if m[1] in s.pictures else
+                                  f"/library/collections/{m[1]}/composite/1?width=400&height=600")] if h.command == "GET" else [c])
     m = re.fullmatch(r"/hubs/sections/1/manage(?:/custom\.collection\.1\.(\d+))?(/move)?", path)
     if m:
         if h.command == "POST":
@@ -161,7 +182,12 @@ def jellyfin(h, path, q, body):
         return h.send({"Id": f"c{s.next}"})
     m = re.fullmatch(r"/(Items|Collections)/(\w+)(/Items|/Images/Primary)?", path)
     if m and m[3] == "/Images/Primary":
-        return h.send(s.poster[1], s.poster[0])
+        if m[2] not in s.colls:
+            return h.send(s.poster[1], s.poster[0])
+        if h.command == "POST":
+            choose(s, m[2], base64.b64decode(body), h.headers["Content-Type"])
+        chosen = s.pictures.get(m[2])
+        return h.send(chosen[1], chosen[0]) if chosen else h.send({}, status=404)
     if m and m[2] in s.colls:
         c = s.colls[m[2]]
         if m[3]:
@@ -171,7 +197,8 @@ def jellyfin(h, path, q, body):
             del s.colls[m[2]]
         elif h.command == "POST":
             c.update(json.loads(body))
-        return h.send(c)
+        picture = s.pictures.get(m[2])
+        return h.send(dict(c, ImageTags={"Primary": name_of(picture[1])} if picture else {}))
     h.send({}, status=404)
 
 
@@ -301,6 +328,18 @@ class Base(unittest.TestCase):
             cfg[kind][field] = value
         config.save(cfg)
 
+    def last_days(self):
+        """A guide of three days: the same film twice, and one film from five days ago."""
+        day, noon = 86400, datetime.fromtimestamp(self.now).replace(hour=12, minute=0, second=0).timestamp()
+        noon -= day if datetime.fromtimestamp(self.now).hour < 5 else 0
+        shows = [("Pierwszy Film", 1999, noon - 3 * day), ("Drugi &lt;Film&gt;", 2005, noon - 2 * day),
+                 ("Pierwszy Film", 1999, noon - day), ("Dawny brak", 1970, noon - 5 * day), ("Świeży brak", 1971, noon - 3 * day + 9000),
+                 ("Jutrzejszy", 2020, noon + day)]
+        stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y%m%d%H%M%S +0000")
+        self.tv.data = ('<tv><channel id="K0"/>' + "".join(
+            f'<programme channel="K0" start="{stamp(t)}" stop="{stamp(t + 7200)}"><title>{n}</title><date>{y}</date>'
+            '<category>film</category></programme>' for n, y, t in shows) + "</tv>").encode()
+
     def row(self, key, **fields):
         cfg = config.load()
         cfg["rows"][key].update(fields)
@@ -357,18 +396,6 @@ class EngineTest(Base):
         self.assertEqual(names(1), ["ostatni", "po północy"])
         self.assertEqual(names(4)[-1], "za stary")
         self.assertEqual(names(1, at(27, 4)), ["środek"])  # before 5:00 it is still yesterday's TV day
-
-    def last_days(self):
-        """A guide of three days: the same film twice, and one film from five days ago."""
-        day, noon = 86400, datetime.fromtimestamp(self.now).replace(hour=12, minute=0, second=0).timestamp()
-        noon -= day if datetime.fromtimestamp(self.now).hour < 5 else 0
-        shows = [("Pierwszy Film", 1999, noon - 3 * day), ("Drugi &lt;Film&gt;", 2005, noon - 2 * day),
-                 ("Pierwszy Film", 1999, noon - day), ("Dawny brak", 1970, noon - 5 * day), ("Świeży brak", 1971, noon - 3 * day + 9000),
-                 ("Jutrzejszy", 2020, noon + day)]
-        stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y%m%d%H%M%S +0000")
-        self.tv.data = ('<tv><channel id="K0"/>' + "".join(
-            f'<programme channel="K0" start="{stamp(t)}" stop="{stamp(t + 7200)}"><title>{n}</title><date>{y}</date>'
-            '<category>film</category></programme>' for n, y, t in shows) + "</tv>").encode()
 
     def test_last_days_row(self):
         self.last_days()
@@ -646,6 +673,115 @@ class EngineTest(Base):
             SLEEP(0.3)
         self.assertTrue(t.is_alive())
         self.assertIn("config.json", self.engine.status["errors"][0])
+
+
+class PosterTest(Base):
+    """The pictures of our collections."""
+
+    def cid(self, server, key):
+        return config.load_json("state.json", {})[{self.plex: "plex", self.jelly: "jellyfin"}[server]][
+            "1" if server is self.plex else "lib1"][key]
+
+    def shown(self, server, key):
+        kind, data = server.pictures[self.cid(server, key)]
+        files = {art.read(os.path.join(art.HERE, art.name(k, d))): art.name(k, d) for k in config.ROWS for d in range(1, 8)}
+        return files.get(data, data)
+
+    def uploads(self):
+        return [p for s in (self.plex, self.jelly) for m, p in self.sent(s) if m == "POST" and ("posters" in p or "Images" in p)]
+
+    def test_every_row_gets_its_drawing(self):
+        self.last_days()
+        self.row("recent", on=True)
+        self.assertEqual(self.engine.run()["errors"], [])
+        both = {"yesterday": "poster-yesterday-on-tv.png", "recent": "poster-last-3-days-on-tv.png"}
+        for server, rows in ((self.plex, dict(both, two_days_ago="poster-two-days-ago-on-tv.png")), (self.jelly, both)):
+            self.assertEqual({key: self.shown(server, key) for key in rows}, rows)
+        self.uploads()
+        self.engine.run()
+        self.assertEqual(self.uploads(), [])
+
+    def test_all_drawings_are_there(self):
+        for key in config.ROWS:
+            for days in range(1, 8):
+                self.assertEqual(art.read(os.path.join(art.HERE, art.name(key, days)))[:4], b"\x89PNG")
+        self.assertEqual(art.name("recent", 1), "poster-last-1-day-on-tv.png")
+
+    def test_last_days_poster_follows_the_setting(self):
+        self.last_days()
+        self.row("recent", on=True)
+        self.engine.run()
+        for days, expected in ((5, "poster-last-5-days-on-tv.png"), (1, "poster-last-1-day-on-tv.png"),
+                               (4, "poster-last-4-days-on-tv.png")):
+            cfg = config.load()
+            cfg["days"] = days
+            config.save(cfg)
+            self.engine.run()
+            self.assertEqual((self.shown(self.plex, "recent"), self.shown(self.jelly, "recent")), (expected, expected))
+
+    def test_chosen_picture_stays(self):
+        self.engine.run()
+        for server in (self.plex, self.jelly):
+            choose(server, self.cid(server, "now"), b"own " + PNG)
+        self.uploads()
+        self.engine.run()
+        os.remove(config.path("art.json"))  # even when we forgot what we did
+        self.engine.run()
+        self.assertEqual(self.uploads(), [])
+        self.assertEqual((self.shown(self.plex, "now"), self.shown(self.jelly, "now")), (b"own " + PNG,) * 2)
+
+    def test_drawing_comes_back_with_the_row(self):
+        self.engine.run()
+        before = self.cid(self.plex, "now")
+        self.row("now", on=False)
+        self.engine.run()
+        self.row("now", on=True)
+        self.engine.run()
+        self.assertNotEqual(self.cid(self.plex, "now"), before)
+        for server in (self.plex, self.jelly):
+            self.assertEqual(self.shown(server, "now"), "poster-now-on-tv.png")
+        self.assertNotIn(f"plex:{before}", config.load_json("art.json", {}))
+
+    def test_chosen_picture_comes_back_with_the_row(self):
+        self.engine.run()
+        for server in (self.plex, self.jelly):
+            choose(server, self.cid(server, "now"), JPEG, "image/jpeg")
+        for _ in range(2):  # also the second time, when the picture was put back by us
+            self.row("now", on=False)
+            self.engine.run()
+            self.row("now", on=True)
+            self.engine.run()
+            for server in (self.plex, self.jelly):
+                self.assertEqual(server.pictures[self.cid(server, "now")], ("image/jpeg", JPEG))
+        self.row("now", on=False)  # and when the library is unticked
+        cfg = config.load()
+        cfg["plex"]["libraries"], cfg["jellyfin"]["libraries"] = [], []
+        config.save(cfg)
+        self.engine.run()
+        self.row("now", on=True)
+        cfg = config.load()
+        cfg["plex"]["libraries"], cfg["jellyfin"]["libraries"] = ["1"], ["lib1"]
+        config.save(cfg)
+        self.engine.run()
+        for server in (self.plex, self.jelly):
+            self.assertEqual(server.pictures[self.cid(server, "now")], ("image/jpeg", JPEG))
+
+    def test_back_to_automatic_is_left_alone(self):
+        self.engine.run()
+        del self.plex.pictures[self.cid(self.plex, "now")]  # the collage chosen again in Plex
+        self.uploads()
+        self.engine.run()
+        self.assertEqual(self.uploads(), [])
+        self.assertNotIn(self.cid(self.plex, "now"), self.plex.pictures)
+
+    def test_picture_failure_does_not_stop_the_rows(self):
+        self.plex.fail.append(("POST", "/posters", 500))
+        with self.assertLogs("antenarr", "WARNING"):
+            self.assertEqual(self.engine.run()["errors"], [])
+        self.assertEqual((len(self.plex.colls), self.plex.pictures), (2, {}))
+        self.plex.fail.clear()
+        self.engine.run()
+        self.assertEqual(self.shown(self.plex, "now"), "poster-now-on-tv.png")
 
 
 class LogoTest(Base):

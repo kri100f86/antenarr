@@ -1,5 +1,5 @@
 """Plex and Jellyfin over their APIs. Only the app's own collections are ever changed or deleted."""
-import bisect, json, re, urllib.error, urllib.parse, urllib.request
+import base64, bisect, json, re, urllib.error, urllib.parse, urllib.request
 
 from . import config, i18n, net
 from .match import norm
@@ -7,6 +7,7 @@ from .match import norm
 LABEL = "antenarr"
 IMAGES = ("image/jpeg", "image/png", "image/webp", "image/gif", "image/avif")  # no SVG: it may carry a script
 MAX_IMAGE = 5 * 1024 * 1024
+MAX_PICTURE = 20 * 1024 * 1024  # a collection's picture, which may be a large one somebody uploaded
 MAX_ANSWER = 64 * 1024 * 1024  # 1000 films are about 3 MB
 MAX_LIBRARY = 200_000  # films
 CHUNK = 100  # ids per address: Jellyfin rejects a longer one (HTTP 414)
@@ -88,15 +89,28 @@ class Server:
             raise RuntimeError(i18n.t("the server's answer is too big"))
         return json.loads(data) if data.strip()[:1] in (b"{", b"[") else {}
 
-    def image(self, path, **params):
+    def upload(self, path, data, kind):
+        req = urllib.request.Request(self.url + path, data=data, method="POST",
+                                     headers=dict(self.headers(), **{"Content-Type": kind}))
+        with net.SERVERS.open(req, timeout=self.timeout) as r:
+            r.read(self.limit)
+
+    def image(self, path, most=MAX_IMAGE, **params):
         """(type, data) of the image."""
         req = urllib.request.Request(f"{self.url}{path}?{urllib.parse.urlencode(params)}",
                                      headers=dict(self.headers(), Accept="image/*"))
         with net.SERVERS.open(req, timeout=self.timeout) as r:
-            kind, data = r.headers.get_content_type(), r.read(MAX_IMAGE + 1)
-        if kind not in IMAGES or not data or len(data) > MAX_IMAGE:
+            kind, data = r.headers.get_content_type(), r.read(most + 1)
+        if kind not in IMAGES or not data or len(data) > most:
             raise ValueError(i18n.t("this is not an image"))
         return kind, data
+
+
+def image_type(data):
+    """The type of a picture to upload, by its first bytes."""
+    if data.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    return "image/webp" if data[8:12] == b"WEBP" else "image/png"
 
 
 def in_order(have, want):
@@ -170,6 +184,19 @@ class Plex(Server):
             return None
         labels = {x["tag"].lower() for x in m.get("Label", [])}
         return m if m.get("type") == "collection" and LABEL in labels else None
+
+    def picture(self, cid):
+        """The name of the collection's picture, None while Plex shows its automatic collage."""
+        found = self.get(f"/library/metadata/{cid}/posters").get("Metadata", [])
+        key = next((p.get("ratingKey") or "" for p in found if p.get("selected")), "")
+        return None if key.startswith("default://") else key or None
+
+    def picture_file(self, cid):
+        thumb = self.get(f"/library/metadata/{cid}")["Metadata"][0]["thumb"]
+        return self.image(thumb.partition("?")[0], most=MAX_PICTURE)[1]
+
+    def set_picture(self, cid, data):
+        self.upload(f"/library/metadata/{cid}/posters", data, image_type(data))
 
     def edit(self, lib, cid, **fields):
         self.call(f"/library/sections/{lib}/all", "PUT", type=18, id=cid, **fields)
@@ -326,6 +353,16 @@ class Jellyfin(Server):
                 raise
             return None
         return item if item.get("Type") == "BoxSet" and LABEL in item.get("Tags", []) else None
+
+    def picture(self, cid):
+        """The name of the collection's picture, None when it has none of its own."""
+        return (self.call(f"/Items/{cid}", userId=self.admin).get("ImageTags") or {}).get("Primary")
+
+    def picture_file(self, cid):
+        return self.image(f"/Items/{cid}/Images/Primary", most=MAX_PICTURE)[1]
+
+    def set_picture(self, cid, data):
+        self.upload(f"/Items/{cid}/Images/Primary", base64.b64encode(data), image_type(data))
 
     def remove(self, cid):
         # DELETE /Items also deletes the files of ordinary items, so only after checking it is our collection

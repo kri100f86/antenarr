@@ -2,7 +2,7 @@
 import logging, re, threading, time, traceback
 from datetime import datetime, timedelta
 
-from . import config, epg, i18n, logos, radarr
+from . import art, config, epg, i18n, logos, radarr
 from .match import matcher
 from .servers import KINDS, Gone, reason, scrub
 
@@ -157,6 +157,7 @@ class Engine:
             checked = any(s["libraries"] for s in status["servers"].values())
             status["missing"] = sorted(seen.values(), key=lambda f: f["start"]) if checked or failed else []
             if not dry:
+                art.forget(state)
                 config.save_json("status.json", status)
             self.status = status
             if not dry:
@@ -185,6 +186,7 @@ class Engine:
         for lib in [x for x in mine if x not in wanted]:
             if not dry:
                 for key, cid in list(mine[lib].items()):  # forgotten only once removed
+                    self.decorate(art.keep, server, kind, lib, key, cid)
                     server.remove(cid)
                     del mine[lib][key]
                     config.save_json("state.json", state)
@@ -212,6 +214,12 @@ class Engine:
                 if poster:
                     posters.setdefault(key, {}).setdefault(kind, poster)
 
+    def decorate(self, step, server, kind, *args):
+        try:
+            step(server, kind, *args)
+        except Exception as e:  # pictures are decoration and must not stop the rows
+            log.warning("%s, collection picture: %s", kind, reason(e))
+
     def sync(self, kind, server, lib, cfg, cids, state, rows, films, hits, entry, force, dry):
         library = self.library(kind, server, lib, force)
         if not library:
@@ -234,6 +242,8 @@ class Engine:
             counts["rows"][key] = len(ids)
             if dry:
                 continue
+            if not ids and cids.get(key):  # the collection is about to be removed
+                self.decorate(art.keep, server, kind, lib, key, cids[key])
 
             def created(cid):
                 cids[key] = cid
@@ -245,6 +255,7 @@ class Engine:
             if cid:
                 cids[key] = cid
                 order_of[key] = cid
+                self.decorate(art.apply, server, kind, lib, key, cid, cfg["days"])
             else:
                 cids.pop(key, None)
             config.save_json("state.json", state)
