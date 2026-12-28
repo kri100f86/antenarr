@@ -1,0 +1,199 @@
+<p align="center">
+  <img src="docs/logo.png" width="112" alt="Antenarr logo: an orange TV with a play button">
+</p>
+
+<h1 align="center">Antenarr</h1>
+
+<p align="center"><strong>The ads just hijacked your film? Your own copy is waiting in Plex or Jellyfin.</strong></p>
+
+**Scene one.** You are watching a film on TV. Right at the good part: ads. You open Plex or Jellyfin and there it is, in the **Now on TV** row, ready to play. No hunting through a thousand titles.
+
+**Scene two.** It was late and you never saw how it ended. Next day you open Plex or Jellyfin and the films that were on TV are already lined up: **today**, **yesterday**, **two days ago**. Pick yours and watch the rest.
+
+Antenarr reads the TV guide, checks it against your library and keeps those rows up to date on its own.
+
+> **The small print, up front:** a film is ready to play when it is already in your library. The ones you do not have are listed in the panel, where you can add them to Radarr.
+
+![Antenarr panel: films from your library that are on TV now and earlier today (sample data)](docs/screenshots/desktop.png)
+
+## The rows
+
+Antenarr builds collections in Plex and Jellyfin with films that:
+
+- are on now,
+- were on today, yesterday and the day before,
+- were on in the last few days, today excluded (1 to 7 days; you switch this row on in the panel),
+
+and that you already have on your server. It collects films only, not series or TV shows.
+
+<img src="docs/screenshots/plex-rows.jpg" width="800" alt="A Plex home screen with three rows of film posters: on TV now, on TV today, and on TV in the last 3 days">
+
+*The rows on a Plex home screen, here with Polish names: now, today and the last 3 days. The badges on the posters come from that Plex server's own setup, not from Antenarr.*
+
+The panel is available in **English** (default) and **Polish**.
+
+## Screenshots
+
+All films, channels and posters here are made up (sample data).
+
+| Yesterday and two days ago | On a phone |
+|---|---|
+| <img src="docs/screenshots/desktop-earlier.png" width="600" alt="Rows of films that were on TV yesterday and two days ago"> | <img src="docs/screenshots/phone.png" width="240" alt="The panel on a phone: films on TV right now"> |
+
+## Features
+
+- **Plex:** collections shown as rows. For each row you choose separately: my home screen, everyone's home screen (including people you share with), recommended in the library. Places you change by hand in Plex stay until you change them in the panel.
+- **Jellyfin:** collections (without their own rows on the home screen).
+- **Web panel** (port 8484): what is on, what is missing from your library, settings, server status. Works on a phone too, also as a home screen icon.
+- **Appearance:** the default orange look, or turquoise, chosen in **Settings**.
+- **Channel logos** next to films in the panel, taken from the TV guide file (when the logo is on the same site as the guide).
+- **Missing films:** each one comes with its description and genre from the TV guide and links to IMDb and TMDB (in Polish also Filmweb). With Radarr switched on you also get a poster, running time, original title, ratings (IMDb, TMDB, Trakt, Rotten Tomatoes, Metacritic), a trailer and sorting by rating. When one film matches but it is not certain, the panel says so. When several or none match, you get search links only.
+- **Radarr** (optional, off by default): an "Add to Radarr" button next to missing films, plus the state of the film in Radarr. Nothing is added by itself, and when several films match, you pick the right one. Films you have under a different title are recognised by their TMDB number and shown in the rows.
+- **Home page:** in Settings you tick what the panel's front page shows: number tiles and each row. This changes only the Antenarr view, never the collections in Plex and Jellyfin.
+- **Channels, rows and their names, number of days, refresh interval:** all set in the panel.
+- **TV guide:** any XMLTV address, a plain file or packed (`.gz`, `.xz`, `.zip`). In Polish the default is [EPG.ovh](https://epg.ovh); in other languages you enter the address of your own guide. See [Tested TV guides](#tested-tv-guides).
+
+Antenarr needs only Python 3, no extra libraries. It talks to Plex and Jellyfin through their APIs on your local network and never touches your film files.
+
+## Tested TV guides
+
+Tried on 28 December 2026, each with every channel ticked, on a container with 512 MB of memory and made-up Plex and Jellyfin libraries (memory use stayed under 130 MB). These guides are third-party services with their own terms: Antenarr is not a party to them, so check the terms before you use a guide. Addresses and terms can change.
+
+| Country | Address | Films | Logos | Past days | Notes |
+|---|---|---|---|---|---|
+| Poland | `https://epg.ovh/plar.gz` | yes | yes | 8 | the default in Polish |
+| USA | `https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz` | yes | no | 1 | |
+| USA, Pluto TV only | `https://i.mjh.nz/PlutoTV/us.xml.gz` | yes | no | none | about one day ahead, no directors |
+| United Kingdom | `https://raw.githubusercontent.com/dp247/Freeview-EPG/master/epg.xml` | yes | yes | almost none | no year or director; offered for personal use |
+| United Kingdom | `https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz` | yes | no | 1 | no directors |
+| France, free channels | `https://xmltvfr.fr/xmltv/xmltv_tnt.xml.gz` | yes | no | 1 | |
+| France, all channels | `https://xmltvfr.fr/xmltv/xmltv.xz` | yes | no | 1 | |
+| Germany | `https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz` | yes | no | none | |
+
+The guides from `epg.pw` (USA, United Kingdom, Germany) have no categories, so no film can be recognised in them.
+
+What to expect from a guide:
+
+- **Categories are required.** A film is recognised by its category (in English, French, German or Polish). Entries with a season number are treated as series; a few series without one may still slip in.
+- **Titles.** A film is found when the title in the guide equals its title or original title in your library; year and director are checked when the guide has them. Without a year, a title that several of your films share is skipped. A guide with translated titles can miss films that your library knows only under another title (Radarr helps: it recognises them by TMDB number).
+- **Past days.** The rows for yesterday and earlier show only what the guide still lists.
+- **Time zone.** Times are shown in the time zone of the machine Antenarr runs on, and by default the TV day starts at 05:00 there. Set the time zone correctly (Docker uses UTC unless you say otherwise).
+
+## Installation
+
+Pick one of the three ways. Each one needs a copy of this repository:
+
+```sh
+git clone https://github.com/kri100f86/antenarr.git
+cd antenarr
+```
+
+### Debian or Ubuntu
+
+On a machine or container you already have (1 core and 512 MB of memory are enough), as root:
+
+```sh
+./install.sh
+```
+
+At the end it prints the link for your [first start](#first-start).
+
+To update: `git pull`, then `./install.sh` again. Settings are kept.
+
+### Docker
+
+Set your time zone (the guide and the rows follow local time), then start:
+
+```sh
+echo "TZ=Europe/Warsaw" > .env
+docker compose up -d --build
+```
+
+- The link for your [first start](#first-start) is in the log: `docker compose logs antenarr`.
+- Settings, password and caches are kept in the `antenarr-data` volume, mounted at `/data`.
+- In the panel, give your servers' network addresses (for example `http://192.168.1.10:32400`). `localhost` would mean the Antenarr container itself.
+- To update: `git pull`, then `docker compose up -d --build`.
+- Logs: `docker compose logs -f`.
+- The panel listens on every address of the computer. To keep it on one, change the port line in `compose.yaml`, for example to `"192.168.1.10:8484:8484"`.
+
+### LXC container on Proxmox VE
+
+Run this on the Proxmox host, as root, from a copy of the repository (clone it there, or copy the folder over):
+
+```sh
+./proxmox-lxc.sh
+```
+
+The script creates an unprivileged Debian container under the next free ID, installs Antenarr in it and prints the link for your [first start](#first-start). Change the defaults with variables:
+
+```sh
+CTID=150 STORAGE=local-zfs IP=192.168.1.50/24 GATEWAY=192.168.1.1 ./proxmox-lxc.sh
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CTID` | next free ID | container number |
+| `STORAGE` | `local-lvm`, `local-zfs` or the first one available | where the container disk goes |
+| `TEMPLATE_STORAGE` | `local` | where the Debian template is downloaded |
+| `BRIDGE` | `vmbr0` | network bridge |
+| `IP` | `dhcp` | `dhcp` or address with prefix |
+| `GATEWAY` | none | gateway, used with a fixed address |
+| `CT_HOSTNAME` | `antenarr` | container name |
+| `CORES`, `MEMORY`, `DISK` | `1`, `512`, `4` | cores, memory in MB, disk in GB |
+
+To update: `git pull`, then `./proxmox-lxc.sh update 150` (your container number).
+
+## First start
+
+1. Open the link the installer printed, `http://SERVER-ADDRESS:8484/?code=…`. With Docker it is in `docker compose logs antenarr`: put your computer's address in place of `SERVER-ADDRESS`.
+2. Choose the language and set a password. The code in the link makes sure nobody else on your network can do this before you. Lost the link? It is in the log (`journalctl -u antenarr` or `docker compose logs antenarr`), or just open the panel and type the code from there.
+3. In **Settings**, enter your servers:
+
+   | Server | Address | Key |
+   |---|---|---|
+   | Plex | `http://ADDRESS:32400` | the `X-Plex-Token` |
+   | Jellyfin | `http://ADDRESS:8096` | an API key from the Dashboard (API Keys) |
+   | Radarr | `http://ADDRESS:7878`, a path such as `/films` is fine | the API key from Radarr (Settings, General) |
+
+4. Save, tick your film libraries and save again.
+5. In English, also enter the address of your XMLTV TV guide, save, and pick your channels.
+
+After saving the Radarr address and key, also choose a quality profile and folder. Radarr's search checks TV titles one by one, so the first time the list fills up over a dozen minutes or so. Answers are remembered for a week. Ratings and links come from Radarr, with no extra accounts. The panel downloads small posters from `image.tmdb.org`, keeps them in its state folder (`tmdb-…` files) and serves them to the browser only after sign-in.
+
+## Language
+
+English (default) and Polish. Change it in **Settings**. The language also applies to the names and descriptions of the rows in Plex and Jellyfin; row names you typed yourself stay as they are. Existing collections are renamed, not duplicated. On the first visit the panel suggests your browser's language.
+
+An installation from an earlier, Polish-only version stays in Polish after the update.
+
+## Security
+
+- The panel is meant for a home network and works over plain HTTP, so someone who can read your network traffic could see the password. Do not expose it to the internet. To use it from outside, go through a VPN or a reverse proxy with HTTPS.
+- The first password needs the one-time code from the installer or the log.
+- A token or key goes only to the address you typed: a redirect to another computer, port or protocol is not followed. `https://` addresses work too.
+- TV guides and logos often redirect. A redirect to another address is followed only when that address is on the internet, not in your home network.
+- A TV guide address with a key in it (the part after `?`) is shown as `***`. A key that is part of the path itself cannot be told apart and stays visible.
+- Tokens and keys are stored in `config.json` in the state folder (`/var/lib/antenarr`, or the Docker volume), readable only by the service. The panel never shows them.
+- The panel fetches posters from your server itself, only for signed-in users, so the token never reaches the browser.
+- After 10 wrong passwords from one address, the panel refuses further attempts for 5 minutes. A sign-in ends after 7 days without a visit, and after 30 days at the latest.
+- If `config.json` gets damaged or loses its password, the panel shows an error instead of asking for a new one. Fix the file or delete it (then you set everything up again).
+- Forgot the password? Set `"password": ""` in `config.json` and open the panel: the log gets a new link. Your other settings stay.
+- Antenarr deletes only collections it has labelled `antenarr` itself.
+
+## Handy commands
+
+For the Debian, Ubuntu and LXC installs:
+
+```sh
+systemctl status antenarr
+journalctl -u antenarr -f
+cd /opt/antenarr && runuser -u antenarr -- python3 -m antenarr --dry-run   # one pass, no changes on the servers
+```
+
+For Docker: `docker compose exec antenarr python3 -m antenarr --dry-run`.
+
+Tests (fake servers and a made-up TV guide, nothing real is changed): `python3 -m unittest discover -s tests`.
+
+## License
+
+Antenarr is free software under the [GNU General Public License, version 3](LICENSE).

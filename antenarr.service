@@ -1,0 +1,21 @@
+[Unit]
+Description=Antenarr (TV films in Plex and Jellyfin)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=antenarr
+WorkingDirectory=/opt/antenarr
+ExecStart=/usr/bin/python3 -m antenarr
+Restart=on-failure
+RestartSec=10
+StateDirectory=antenarr
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

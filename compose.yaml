@@ -1,0 +1,20 @@
+services:
+  antenarr:
+    build: .
+    image: antenarr
+    container_name: antenarr
+    restart: unless-stopped
+    ports:
+      # reachable on every address of this computer; "192.168.1.10:8484:8484" keeps it on one of them
+      - "8484:8484"
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - antenarr-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  antenarr-data:
