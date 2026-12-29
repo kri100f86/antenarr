@@ -1,13 +1,13 @@
 """The browser panel: what is on, what is missing, settings. Password protected."""
 import base64, collections, hashlib, hmac, html, json, logging, math, os, re, secrets, socket, threading, time, traceback
 import urllib.error, urllib.parse, zlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config, details, epg, guides, i18n, logos, radarr, receiver, thanks, tvguide, wizard
+from . import config, details, epg, guides, i18n, logos, radarr, receiver, thanks, tvguide, unwanted, wizard
 from .i18n import mark, t
 from .look import CSS, JS, SPRITE
-from .match import norm
+from .match import channel_key, norm, same_film, title_key
 from .servers import KINDS, reason, scrub
 
 NAME = "Antenarr"
@@ -27,6 +27,7 @@ POSTERS, POSTERS_MAX = collections.OrderedDict(), 32 * 1024 * 1024  # posters sh
 ICONS = {**{f"/icon-{n}.png": f"icon-{n}.png" for n in (64, 180, 192, 512)}, "/favicon.ico": "icon-64.png"}
 ROW_LOOK = {"now": ("tv", mark("Now")), "today": ("cal", mark("Today")), "yesterday": ("past", mark("Yesterday")),
             "two_days_ago": ("older", mark("Two days ago")), "recent": ("week", "")}  # tile icon and caption
+WEEKDAYS = (mark("Mon"), mark("Tue"), mark("Wed"), mark("Thu"), mark("Fri"), mark("Sat"), mark("Sun"))
 PLACE_NAMES = {"own": mark("My home screen"), "shared": mark("Everyone's home screen"), "recommended": mark("Recommended in the library")}
 STYLE = {"plex": "plex", "jellyfin": "jf", "radarr": "rad"}  # a server's colour in the styles
 TINTS = (("#b4532a", "#2a1008"), ("#1f6f8b", "#08151f"), ("#6a3d9a", "#140a24"), ("#2f7d52", "#06190f"),
@@ -97,7 +98,7 @@ def may_try(address):
 
 def poster(engine, path):
     """(type, data) of a poster, or None. Only films of the current state, so it is no way into the rest of the server."""
-    films = [f for items in engine.status.get("rows", {}).values() for f in items]
+    films = [f for items in engine.status.get("rows", {}).values() for f in items] + list(engine.found[1].values())
     urls = (p for f in films for p in f.get("posters", {}).values())
     url = next((u for u in urls if u.partition("?")[0] == path), None)
     m = re.fullmatch(r"/poster/(\w+)/([\w-]+)\?v=([\w-]+)", url or "")
@@ -209,7 +210,7 @@ def connections(cfg, engine):
 
 
 def page(engine, token, path, title, name, body, top="", head=""):
-    count = len(engine.status.get("missing", []))
+    count = len(unwanted.visible(engine.status.get("missing", [])))
     links = [("/", "tv", t("On now"), ""), ("/missing", "miss", t("Missing"), f'<span class="count">{count}</span>' if count else ""),
              ("/thanks", "heart", t("Thanks to Antenarr"), ""), ("/settings", "gear", t("Settings"), "")]
     on = lambda url: ' on" aria-current="page' if url == path else ""
@@ -269,6 +270,85 @@ def buttons(f):
                    for kind, url in f.get("links", {}).items())
 
 
+def opener(f):
+    """One big button that opens the film, the other server under "More". The script puts the one chosen there in front."""
+    links = [f'<a class="btn open" data-kind="{e(kind)}" href="{e(url)}" target="_blank" rel="noopener">'
+             f'<span>{e(t("Open"))}</span><small>{e(kind.capitalize())}</small></a>' for kind, url in f.get("links", {}).items()]
+    if not links:
+        return ""
+    other = f'<details class="more"><summary>{e(t("More"))}</summary>{"".join(links[1:])}</details>' if links[1:] else ""
+    return f'<div class="opener">{links[0]}{other}</div>'
+
+
+def day_and_time(ts):
+    """"Today, 20:00", or the day of the week with the date."""
+    day = datetime.fromtimestamp(ts).date()
+    near = {0: mark("Today"), 1: mark("Tomorrow"), -1: mark("Yesterday")}.get((day - datetime.now().date()).days)
+    name = t(near) if near else f'{t(WEEKDAYS[day.weekday()])} {clock(ts, t("%d %b"))}'
+    return f"{name}, {clock(ts)}"
+
+
+class Repeats:
+    """Later broadcasts of a film, from the guide as the last pass read it."""
+
+    def __init__(self, now):
+        self.now, self.titles = now, collections.defaultdict(list)
+        for x in config.load_json("films.json", {}).get("data") or []:
+            self.titles[title_key(x["title"])].append(x)
+
+    def of(self, f):
+        after = max(self.now, f["start"])
+        later = {(x["start"], channel_key(x["ch"])): x for x in self.titles.get(title_key(f["title"]), ())
+                 if x["start"] > after and same_film(x, f)}
+        return [later[key] for key in sorted(later)]
+
+
+def repeat(repeats, f):
+    """"When is it on again?": the next broadcast, the further ones folded."""
+    later = repeats.of(f)
+    if not later:
+        return f'<p class="rep">{e(t("No repeat in the guide"))}</p>'
+    when = lambda x: f'<b>{e(day_and_time(x["start"]))}</b> <span>{e(x["ch"])}</span>'
+    rest = later[1:11]
+    more = (f'<details><summary>{e(t("{count} more", count=len(rest)))}</summary>' + "".join(f"<p>{when(x)}</p>" for x in rest)
+            + "</details>") if rest else ""
+    return f'<div class="rep">{e(t("Repeat:"))} {when(later[0])}{more}</div>'
+
+
+def hide_button(token, f, place, sort=""):
+    """place: the page to come back to, "home" or "missing"."""
+    return (f'<form class="hide" method="post" action="/hide">{hidden("token", token)}{hidden("film", radarr.film_key(f))}'
+            f'{hidden("from", place)}{back(sort)}<button class="quiet">{icon("hide")}{e(t("Not interested"))}</button></form>')
+
+
+def after_url(place, sort="", key=""):
+    """Where a form of the hidden films leads. key: the film just hidden, to offer the way back."""
+    if place == "settings":
+        return "/settings#unwanted"
+    url = missing_url(sort) if place == "missing" else "/"
+    return url + ("&" if "?" in url else "?") + urllib.parse.urlencode({"hidden": key}) if key else url
+
+
+def unhide_button(token, key, place, sort, label):
+    return (f'<form method="post" action="/unhide">{hidden("token", token)}{hidden("film", key)}{hidden("from", place)}{back(sort)}'
+            f'<button class="btn sm">{e(label)}</button></form>')
+
+
+def toast(token, key, place, sort=""):
+    """After "Not interested": what was hidden, with the way back."""
+    x = next((x for x in unwanted.films() if x["key"] == key), None)
+    if not x:
+        return ""
+    return (f'<div class="toast" role="status"><span>{e(t("Hidden: {title}", title=x["title"]))}</span>'
+            f'{unhide_button(token, key, place, sort, t("Undo"))}'
+            f'<a class="x" href="{after_url(place, sort)}" aria-label="{e(t("Close"))}">×</a></div>')
+
+
+def only_hidden():
+    return empty("hide", t("Only hidden films here"), t("You chose not to see them. The list is in Settings."),
+                 f'<a class="btn" href="/settings#unwanted">{e(t("Show the hidden films"))}</a>')
+
+
 def logo(f, pictures, extra=""):
     name = pictures.get(f["ch"])
     return f'<img class="logo" src="/logo/{e(name)}" alt="" title="{e(f["ch"])}" loading="lazy"{extra}>' if name else ""
@@ -287,15 +367,16 @@ def progress(f, now):
             f'<em>{e(left(f, now))}</em><span>{clock(f["stop"])}</span></div>')
 
 
-def now_card(f, now, pictures):
+def now_card(f, now, pictures, again="", hide=""):
+    """again: when it is on next, hide: the "Not interested" button."""
     sign = e(initials(f["ch"]))
     sign = logo(f, pictures, f' data-mark="{sign}"') or f'<span class="chanmark" aria-hidden="true">{sign}</span>'
     return (f'<article class="now" style="--edge:{edge(f)};--tint:{tint(f)[0]}" data-now="{now:.0f}" data-start="{e(f["start"])}" '
             f'data-stop="{e(f["stop"])}"><div class="body">{picture(f)}<div class="info">'
             f'<div class="chan">{sign}{e(f["ch"])}</div>'
             f'<h3 title="{e(f["title"])}">{e(f["title"])}</h3><div class="year">{e(f.get("year"))}</div>'
-            f'{progress(f, now)}</div></div>'
-            f'<footer>{e(t("Open in"))}<span class="grow"></span>{buttons(f)}</footer></article>')
+            f'{progress(f, now)}</div></div>{again}'
+            f'<footer>{opener(f)}<span class="grow"></span>{hide}</footer></article>')
 
 
 def about(f, dated=False, picture=""):
@@ -312,12 +393,12 @@ def last_days(days):
     return i18n.n(days, "Last day", "Last {count} days")
 
 
-def film_card(f, pictures, dated=False):
+def film_card(f, pictures, dated=False, extra=""):
     """dated: a row of several days, so the date goes on the poster and the hour in the description."""
     dots = "".join(f'<span class="dot {STYLE.get(kind, "")}"></span>' for kind in f.get("links", {}))
-    extra = f'<span class="badge">{clock(f["start"], t("%d %b") if dated else "%H:%M")}</span><span class="dots">{dots}</span>'
-    return (f'<article class="film">{picture(f, extra)}'
-            f'<h3 title="{e(f["title"])}">{e(f["title"])}</h3><p>{about(f, dated, logo(f, pictures))}</p><div class="links">{buttons(f)}</div></article>')
+    badge = f'<span class="badge">{clock(f["start"], t("%d %b") if dated else "%H:%M")}</span><span class="dots">{dots}</span>'
+    return (f'<article class="film">{picture(f, badge)}'
+            f'<h3 title="{e(f["title"])}">{e(f["title"])}</h3><p>{about(f, dated, logo(f, pictures))}</p>{opener(f)}{extra}</article>')
 
 
 def unready(cfg):
@@ -332,40 +413,47 @@ def unready(cfg):
     return ""
 
 
-def overview(engine, token):
+def overview(engine, token, hidden_key=""):
     cfg, st, now, pictures = config.load(), engine.status, time.time(), config.load_json("logos.json", {})
-    show = cfg["home"]
+    show, gone, repeats = cfg["home"], unwanted.films(), Repeats(now)
     running = engine.lock.locked()
     body = (f'<div class="banner" role="status"><span class="spin"></span><b>{e(t("Updating…"))}</b>'
             f'<span class="note">{e(t("The page will refresh by itself."))}</span></div>') if running else ""
     body += errors(st.get("errors", []), st.get("lacking"))
     todo = unready(cfg)
-    rows = [(key, config.row_name(cfg, key), st.get("rows", {}).get(key, [])) for key in config.ROWS if cfg["rows"][key]["on"] and show[key]]
+    found = st.get("rows", {})
+    rows = [(key, config.row_name(cfg, key), unwanted.visible(found.get(key, []), gone))
+            for key in config.ROWS if cfg["rows"][key]["on"] and show[key]]
     if todo:
         body += todo
     elif not (rows or show["tiles"]):
         body += empty("tv", t("Nothing to see here"), t("Everything on this page is hidden or switched off."),
                       f'<a class="btn primary" href="/settings#home">{e(t("Choose what to show"))}</a>')
     else:
+        body += f'<p class="then"><a class="btn" href="/then">{icon("past")}{e(t("What was on?"))}</a></p>'
         tiles = [(f"#{key}", ROW_LOOK[key][0], t(ROW_LOOK[key][1]) if ROW_LOOK[key][1] else last_days(cfg["days"]), len(items))
                  for key, _, items in rows]
-        tiles.append(("/missing", "miss", t("Not owned"), len(st.get("missing", []))))
+        tiles.append(("/missing", "miss", t("Not owned"), len(unwanted.visible(st.get("missing", []), gone))))
         if show["tiles"]:
             body += f'<div class="tiles n{len(tiles)}" style="--n:{len(tiles)}">' + "".join(
                 f'<a class="tile" href="{url}"><i>{icon(i)}</i><div><b>{count}</b><span>{e(text)}</span></div></a>'
                 for url, i, text, count in tiles) + "</div>"
+        again, hide = lambda f: repeat(repeats, f), lambda f: hide_button(token, f, "home")
         for key, name, items in rows:
             if not items:
-                cards = empty("film", t("Nothing from your library"), t("TV shows none of your films in this time."))
+                cards = only_hidden() if found.get(key) else empty(
+                    "film", t("Nothing from your library"), t("TV shows none of your films in this time."))
             elif key == "now":
                 order = sorted(items, key=lambda f: (f["stop"] <= now, f["start"] > now))  # running, soon, over
-                cards = f'<div class="nowgrid">{"".join(now_card(f, now, pictures) for f in order)}</div>'
+                cards = f'<div class="nowgrid">{"".join(now_card(f, now, pictures, again(f), hide(f)) for f in order)}</div>'
             else:
-                cards = f'<div class="grid">{"".join(film_card(f, pictures, key == "recent") for f in items)}</div>'
+                cards = (f'<div class="grid">'
+                         + "".join(film_card(f, pictures, key == "recent", again(f) + hide(f)) for f in items) + "</div>")
             body += section(key, ROW_LOOK[key][0], name, len(items), cards)
     at = clock(st["at"], t("%d %b, %H:%M")) if st.get("at") else t("not yet")
     top = (f'<span class="upd">{e(t("Last update: {at}", at=at))}</span><form method="post" action="/refresh">{hidden("token", token)}'
            f'<button class="btn">{icon("refresh")}{e(t("Refresh now"))}</button></form>')
+    body += toast(token, hidden_key, "home")
     return page(engine, token, "/", t("On now"), "tv", body, top, '<meta http-equiv="refresh" content="10">' if running else "")
 
 
@@ -514,9 +602,10 @@ def choose(engine, token, key, sort=""):
                 f'<a class="btn" href="{missing_url(sort, f)}">{e(t("Back to the list"))}</a>')
 
 
-def missing(engine, token, problems=(), sort=""):
+def missing(engine, token, problems=(), sort="", hidden_key=""):
     st, now, pictures, cfg = engine.status, time.time(), config.load_json("logos.json", {}), config.load()
-    items, days, helper = st.get("missing", []), st.get("days", 3), radarr.ready(cfg)
+    items, days, helper = unwanted.visible(st.get("missing", [])), st.get("days", 3), radarr.ready(cfg)
+    repeats = Repeats(now)
     since = i18n.n(days, "from the last day", "from the last {count} days")
     intro = t("Films {since} and upcoming ones that are not in your library. Sometimes the film is there, but under another title.",
               since=since)
@@ -532,17 +621,85 @@ def missing(engine, token, problems=(), sort=""):
     for key, name, title, films in (("upcoming", "cal", t("Upcoming"), [f for f in items if f["start"] > now]),
                                     ("recent", "past", last_days(days), [f for f in reversed(items) if f["start"] <= now])):
         if films:
-            action = lambda f: f'<div class="act">{radarr_action(engine, cfg, token, f, sort=sort, named=False) if helper else ""}</div>'
+            action = lambda f: (f'{repeat(repeats, f)}<div class="act">'
+                                f'{radarr_action(engine, cfg, token, f, sort=sort, named=False) if helper else ""}'
+                                f'<span class="grow"></span>{hide_button(token, f, "missing", sort)}</div>')
             if sort:
                 films = sorted(films, key=lambda f: details.score(seen[id(f)][0]))
             body += section(key, name, title, len(films), '<div class="missgrid">' + "".join(
                 miss_card(f, *seen[id(f)], pictures, action(f)) for f in films) + "</div>")
-    if not items:
+    if not items and st.get("missing"):
+        body += f'<div class="sec">{only_hidden()}</div>'
+    elif not items:
         checked = any(s.get("libraries") for s in st.get("servers", {}).values()) and not st.get("failed")
         body += '<div class="sec">' + (unready(config.load()) or (
             empty("miss", t("Nothing is missing"), t("You have all the films {since} and the upcoming ones.", since=since)) if checked else
             empty("alert", t("Not checked yet"), t('The list appears after a successful update. Details are in "On now".')))) + "</div>"
+    body += toast(token, hidden_key, "missing", sort)
     return page(engine, token, "/missing", t("Missing"), "miss", body)
+
+
+def then_card(f, found, pictures, repeats):
+    """found: what Engine.find() knows about the film."""
+    film = dict(f, links=found["links"], posters=found["posters"])
+    image = picture(film) if film["posters"] else f'<div class="ph">{logo(f, pictures) or icon("film")}</div>'
+    owned = opener(film) or (f'<span class="as">'
+                             f'{e(t("Not in your library") if found["checked"] else t("The library is not checked yet"))}</span>')
+    facts = " · ".join(e(x) for x in (f.get("year"), span(f["stop"] - f["start"]), f.get("cat"), ", ".join(f.get("dir") or [])) if x)
+    text = f'<details><summary title="{e(t("Expand or collapse the description"))}">{e(f["text"])}</summary></details>' \
+        if f.get("text") else ""
+    return (f'<article class="miss">{image}<div class="what"><h3>{e(f["title"])}</h3><p>{facts}</p>'
+            f'<p class="when"><time>{e(day_and_time(f["start"]))} - {clock(f["stop"])}</time><span>{e(f["ch"])}</span></p>'
+            f'{text}<p class="out">{outside(details.links(f, None))}</p>{repeat(repeats, f)}<div class="act">{owned}</div></div></article>')
+
+
+def then_page(engine, token, query):
+    """"What was that?": the film a channel showed at a given day and hour, from the guide Antenarr has."""
+    cfg, now, q = config.load(), time.time(), urllib.parse.parse_qs(query)
+    one = lambda name: q.get(name, [""])[0]
+    films = config.load_json("films.json", {}).get("data") or []
+    channels = list(dict.fromkeys(epg.shown(cfg["channels"])))
+    top = f'<a class="btn" href="/">{e(t("On now"))}</a>'
+    if not films or not channels:
+        body = empty("alert", t("No TV guide yet"), t('The list appears after a successful update. Details are in "On now".'))
+        return page(engine, token, "/", t("What was on?"), "past", body, top)
+    today = datetime.now().date()
+    oldest = min(datetime.fromtimestamp(f["start"]).date() for f in films)
+    days = [today - timedelta(days=i) for i in range(min(7, max(0, (today - oldest).days)) + 1)]
+    chosen = next((d for d in days if d.isoformat() == one("day")), days[min(1, len(days) - 1)])  # yesterday
+    at = one("at") if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", one("at")) else "21:00"
+    channel = one("ch") if one("ch") in channels else channels[0]
+    near = {0: mark("Today"), 1: mark("Yesterday")}
+    named = lambda i, d: f'{t(near[i]) if i in near else t(WEEKDAYS[d.weekday()])} {d.strftime(t("%d %b"))}'
+    options = lambda pairs, value: "".join(
+        f'<option value="{e(v)}"{" selected" if v == value else ""}>{e(text)}</option>' for v, text in pairs)
+    body = (f'<p class="hint">{e(t("Pick the channel, day and hour to see the film that was on then."))}</p>'
+            f'<form class="card then" method="get" action="/then"><label class="field">{e(t("Channel"))}<select name="ch">'
+            f'{options([(c, c) for c in channels], channel)}</select></label><label class="field">{e(t("Day"))}<select name="day">'
+            f'{options([(d.isoformat(), named(i, d)) for i, d in enumerate(days)], chosen.isoformat())}</select></label>'
+            f'<label class="field">{e(t("Hour"))}<input type="time" name="at" value="{e(at)}" required></label>'
+            f'<button class="btn primary">{e(t("Show"))}</button></form>')
+    if "ch" not in q:
+        return page(engine, token, "/", t("What was on?"), "past", body, top)
+    when = datetime.combine(chosen, datetime.strptime(at, "%H:%M").time())
+    if when.hour < cfg["day_start"]:  # the TV day runs into the night
+        when += timedelta(days=1)
+        body += f'<p class="hint">{e(t("An hour after midnight counts as the night after the chosen day."))}</p>'
+    ts, first, last = when.timestamp(), min(f["start"] for f in films), max(f["stop"] for f in films)
+    if not first <= ts < last:
+        body += empty("alert", t("No TV guide for that time"), t("Antenarr has the guide from {first} to {last}.",
+                      first=day_and_time(first), last=day_and_time(last)))
+        return page(engine, token, "/", t("What was on?"), "past", body, top)
+    there = {f["start"]: f for f in films if channel_key(f["ch"]) == channel_key(channel)}.values()  # HD and SD once
+    on = [f for f in there if f["start"] <= ts < f["stop"]]
+    close = on or sorted((f for f in there if ts < f["start"] <= ts + 2700 or ts - 1800 < f["stop"] <= ts), key=lambda f: f["start"])
+    if not on:
+        body += empty("film", t("No film at that time"), t("The guide I have shows no film on {channel} then.", channel=channel))
+    if close:
+        repeats, pictures = Repeats(now), config.load_json("logos.json", {})
+        body += (f'<h2 class="then">{e(t("On then") if on else t("Close to that hour"))}</h2><div class="missgrid">'
+                 + "".join(then_card(f, x, pictures, repeats) for f, x in zip(close, engine.find_all(cfg, close))) + "</div>")
+    return page(engine, token, "/", t("What was on?"), "past", body, top)
 
 
 def thanks_card(cfg, x, links):
@@ -748,7 +905,7 @@ def settings(engine, token, problems=(), draft=None):
     labels = {c: f"{known[c]} ({c})" if often[known.get(c)] > 1 else known.get(c) or absent.get(c, c) for c in every}
     chips = "".join(f'<a href="#{anchor}">{e(text)}</a>' for anchor, text in (
         ("servers", t("Servers")), ("radarr", "Radarr"),
-        ("home", t("Home page")), ("rows", t("Rows")), ("guide", t("TV guide")), ("account", t("Account"))))
+        ("home", t("Home page")), ("rows", t("Rows")), ("guide", t("TV guide")), ("unwanted", t("Hidden")), ("account", t("Account"))))
     body = errors(problems) + (f'<nav class="chips" aria-label="{e(t("Settings sections"))}">{chips}</nav>'
                                f'<p class="note wizlink"><a class="btn sm" href="/setup">{e(t("Setup wizard"))}</a>'
                                f'<span>{e(t("The most important settings step by step. Your present ones stay."))}</span></p>'
@@ -818,7 +975,8 @@ def settings(engine, token, problems=(), draft=None):
              + "".join(check("channel", c, c in cfg["channels"], labels[c]) for c in every) + "</div></section>")
     body += (f'<div class="savebar"><span class="note">{e(t("Saving covers everything except the password."))}</span>'
              f'<button class="btn primary">{e(t("Save settings"))}</button></div></form>'
-             f'<form id="untick" method="post" action="/untick" hidden>{hidden("token", token)}</form><div class="set" id="account">'
+             f'<form id="untick" method="post" action="/untick" hidden>{hidden("token", token)}</form>{unwanted_card(token)}'
+             f'<div class="set" id="account">'
              f'<form class="card" method="post" action="/password">{hidden("token", token)}<h2>{icon("lock")}{e(t("Panel password"))}</h2>'
              + field(e(t("Current password")), "old", "", "password", 'required autocomplete="current-password"')
              + field(e(t("New password (at least 8 characters)")), "new", "", "password", 'required minlength="8" autocomplete="new-password"')
@@ -826,6 +984,19 @@ def settings(engine, token, problems=(), draft=None):
              f'<h2>{icon("out")}{e(t("Session"))}</h2><p class="note">{e(t("Signing out affects only this device."))}</p>'
              f'<button class="btn">{icon("out")}{e(t("Sign out"))}</button></form></div>')
     return page(engine, token, "/settings", t("Settings"), "gear", body)
+
+
+def unwanted_card(token):
+    """The films marked "Not interested", to bring back."""
+    items = unwanted.films()
+    rows = "".join(
+        f'<li><span>{e(x["title"])}{e(" (" + str(x["year"]) + ")" if x["year"] else "")}</span>'
+        f'{unhide_button(token, x["key"], "settings", "", t("Restore"))}</li>' for x in items)
+    note = (t("These films are left out of the lists and of the rows in Plex and Jellyfin. Nothing was deleted.") if items else
+            t('Nothing is hidden. "Not interested" on a film card hides a film.'))
+    return (f'<div class="set" id="unwanted"><section class="card wide"><h2>{icon("hide")}{e(t("Hidden"))}<span class="pill">'
+            f'{films_count(len(items))}</span></h2><p class="note">{e(note)}</p>'
+            + (f'<ul class="kept">{rows}</ul>' if rows else "") + "</section></div>")
 
 
 def bad_url(url):
@@ -1182,10 +1353,15 @@ class Handler(BaseHTTPRequestHandler):
             sort = by_rating(q.get("order", [""])[0])
             body = choose(self.engine, token, q.get("film", [""])[0], sort)
             return self.reply(body) if body else self.reply(location=missing_url(sort))
+        gone = urllib.parse.parse_qs(query).get("hidden", [""])[0]
+        if path == "/":
+            return self.reply(overview(self.engine, token, gone))
         if path == "/missing":
             sort = by_rating(urllib.parse.parse_qs(query).get("order", [""])[0])
-            return self.reply(missing(self.engine, token, sort=sort))
-        views = {"/": overview, "/settings": settings, "/thanks": thanks_list}
+            return self.reply(missing(self.engine, token, sort=sort, hidden_key=gone))
+        if path == "/then":
+            return self.reply(then_page(self.engine, token, query))
+        views = {"/settings": settings, "/thanks": thanks_list}
         if path not in views:
             return self.reply(not_found(self.engine, token), 404)
         self.reply(views[path](self.engine, token))
@@ -1199,6 +1375,21 @@ class Handler(BaseHTTPRequestHandler):
         if not found:
             return self.reply("", 404)
         self.reply(found[1], kind=found[0], cache="private, max-age=86400")
+
+    def hide(self, key, place, sort=""):
+        """"Not interested" in a film of the lists. Nothing is deleted anywhere."""
+        st = self.engine.status
+        found = [f for items in (*st.get("rows", {}).values(), st.get("missing", [])) for f in items if radarr.film_key(f) == key]
+        if found:  # its addresses on the servers: they find it also under another title
+            f = dict(found[0], links={url: url for x in found for url in x.get("links", {}).values()})
+        else:  # a page older than the last pass
+            title, _, year = key.rpartition("|")
+            if not title or len(key) > 300 or not re.fullmatch(r"([0-9]{4})?", year):
+                return self.reply(location=after_url(place, sort))
+            f = {"title": title, "year": int(year) if year else None, "dir": []}
+        key = unwanted.add(f)
+        self.engine.nudge()  # the rows on the servers
+        self.reply(location=after_url(place, sort, key))
 
     def add_movie(self, token, key, tmdb, sort=""):
         f, cfg = lacking(self.engine, key), config.load()
@@ -1292,6 +1483,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(location="/")
         if path == "/radarr":
             return self.add_movie(token, value("film"), value("tmdb"), by_rating(value("order")))
+        if path == "/hide":
+            return self.hide(value("film"), value("from"), by_rating(value("order")))
+        if path == "/unhide":
+            unwanted.remove(value("film"))
+            self.engine.nudge()
+            return self.reply(location=after_url(value("from"), by_rating(value("order"))))
         if path == "/setup":
             location, body = wizard.send(self.engine, token, form)
             return self.reply(location=location) if location else self.reply(body)

@@ -1,9 +1,9 @@
 """One pass: TV guide -> films in the library -> collections."""
-import logging, re, threading, time, traceback
+import json, logging, os, re, threading, time, traceback
 from datetime import datetime, timedelta
 
-from . import art, config, epg, i18n, logos, radarr, thanks, tvguide
-from .match import matcher
+from . import art, config, epg, i18n, logos, radarr, thanks, tvguide, unwanted
+from .match import matcher, same_film
 from .servers import KINDS, Gone, reason, scrub
 
 log = logging.getLogger("antenarr")
@@ -62,10 +62,16 @@ class Engine:
         self.status = config.load_json("status.json", {})
         self.radarr = radarr.Memory()
         self.finding = threading.Lock()  # one big library in memory at a time
+        self.found = (None, {})  # recent results of find()
         self.airing, self.owned = set(), set()  # films in the guide and TMDB numbers in the libraries, from the last pass
+        self.blocked = {}  # hidden film -> its addresses on the servers, found by the running pass
 
     def refresh(self):
         self.reload = True
+        self.wake.set()
+
+    def nudge(self):
+        """A pass soon, with the film lists already read."""
         self.wake.set()
 
     def loop(self):
@@ -90,6 +96,48 @@ class Engine:
                      "link": server.link(ITEM)}
             config.save_json(f"library-{kind}-{lib}.json", cache)
         return cache["films"]
+
+    def find(self, cfg, f):
+        return self.find_all(cfg, [f])[0]
+
+    def find_all(self, cfg, films):
+        """Looks for TV films in the stored libraries, without asking the servers. checked: whether all are fetched already."""
+        known, libs = self.radarr.known(cfg), [
+            (kind, cfg[kind]["url"].rstrip("/"), f"library-{kind}-{lib}.json") for kind in KINDS if cfg[kind]["on"] for lib in cfg[kind]["libraries"]]
+        stamp = lambda name: os.path.getmtime(config.path(name)) if os.path.exists(config.path(name)) else 0
+        key = lambda f: json.dumps([f["title"], f["year"], f["dir"], known.get(radarr.film_key(f))])
+        with self.finding:  # one big library in memory at a time
+            have = [(*x, stamp(x[2])) for x in libs]
+            if self.found[0] != have or len(self.found[1]) > 500:
+                self.found = (have, {})
+            done = self.found[1]
+            new = {key(f): f for f in films if key(f) not in done}
+            if new:  # a big library means hundreds of thousands of comparisons, and a programme lasts hours
+                done.update(zip(new, self.search(libs, known, new.values())))
+            return [done[key(f)] for f in films]
+
+    @staticmethod
+    def search(libs, known, films):
+        outs, people = [{"links": {}, "posters": {}, "checked": bool(libs)} for _ in films], config.load_json("jellyfin-directors.json", {})
+        for kind, url, name in libs:
+            cache = config.load_json(name, {})
+            if cache.get("url") != url or cache.get("format") != FORMAT:
+                for out in outs:
+                    out["checked"] = False
+                continue
+            library = cache["films"]
+            if kind == "jellyfin":
+                for m in library:
+                    m["d"] = people.get(m["id"], [])
+            match = matcher(library, known)
+            for f, out in zip(films, outs):
+                item = match(f)
+                if item and kind not in out["links"]:
+                    out["links"][kind] = cache["link"].replace(ITEM, str(item))
+                    poster = poster_url(kind, item, next(m.get("p") for m in library if m["id"] == item))
+                    if poster:
+                        out["posters"][kind] = poster
+        return outs
 
     def holdings(self, cfg, numbers):
         """{TMDB number: {server: link}}: which of these films are in the chosen libraries, from the stored film lists."""
@@ -156,6 +204,7 @@ class Engine:
             links, posters, found, failed = {}, {}, set(), set()
             before = self.status
             state = config.load_json("state.json", {}, strict=True)
+            self.blocked = {}
             for kind, cls in KINDS.items():
                 try:
                     self.server(kind, cls, cfg, state, rows, films, links, posters, found, failed, status, force,
@@ -186,6 +235,7 @@ class Engine:
             checked = any(s["libraries"] for s in status["servers"].values())
             status["missing"] = sorted(seen.values(), key=lambda f: f["start"]) if checked or failed else []
             if not dry:
+                unwanted.learn(self.blocked)
                 art.forget(state)
                 config.save_json("status.json", status)
             self.status = status
@@ -264,12 +314,18 @@ class Engine:
             item = match(f)
             if item:
                 hits[_key(f)] = server.link(item), poster_url(kind, item, images[item])
+        blocked = set()  # items of hidden films: left out of the rows also under another title
+        for x in unwanted.films(strict=True):
+            items = {match(x)} | {match(f) for f in films if same_film(x, f)} - {None}
+            blocked |= items - {None}
+            self.blocked.setdefault(x["key"], set()).update(server.link(item) for item in items - {None})
         counts = entry["libraries"][lib] = {"films": len(library), "rows": {}}
         name, order_of = f"{kind}-{lib}", {}
         saved = config.load_json("shown.json", {})
         for order, key in enumerate(config.ROWS, 1):
             row = cfg["rows"][key]
-            ids, summary = pick(rows[key], match, i18n.t("%d %b %H:%M") if key == "recent" else "%H:%M") if row["on"] else ([], "")
+            shown = [f for f in rows[key] if match(f) not in blocked] if blocked else rows[key]
+            ids, summary = pick(shown, match, i18n.t("%d %b %H:%M") if key == "recent" else "%H:%M") if row["on"] else ([], "")
             counts["rows"][key] = len(ids)
             if dry:
                 continue

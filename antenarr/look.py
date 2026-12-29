@@ -100,6 +100,43 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
 .film h3{font-size:14px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .film p{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .film .links{display:flex;gap:6px;margin-top:8px}
+/* one button that opens the film, the other server folded */
+.opener{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px}
+.now footer{align-items:flex-start}.now footer .quiet{white-space:nowrap;min-height:42px}
+.btn.open{min-height:42px;padding:6px 16px;gap:7px;font-size:14.5px}
+.btn.open small{font-size:11.5px;font-weight:600;opacity:.7}
+.opener>.open{background:var(--a);border-color:var(--a);color:var(--on-a)}
+.more summary,.rep summary{list-style:none;cursor:pointer;color:var(--muted)}
+.more summary::-webkit-details-marker,.rep summary::-webkit-details-marker{display:none}
+.more summary{display:flex;align-items:center;min-height:42px;padding:0 8px;font-size:13px;font-weight:600}
+.more summary::after,.rep summary::after{content:"▾";margin-left:4px}
+.more[open] summary::after,.rep details[open] summary::after{content:"▴"}
+.film .opener{flex-direction:column;align-items:stretch;gap:0;margin-top:8px}
+.film .more summary{justify-content:center;min-height:30px;font-size:12px}
+.film .btn.open{padding:6px 4px;font-size:13px;gap:5px}
+.rep{font-size:12px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.rep b{color:var(--ink);font-weight:600}
+.rep summary{display:inline-block;padding:3px 0}
+.film .rep{margin-top:7px;white-space:normal}
+.film .rep>b,.film .rep>span{display:block}
+.film .rep p{font-size:12px;white-space:normal;line-height:1.45;margin-top:3px}
+.now>.rep{padding:0 16px 10px 20px}
+.quiet{display:inline-flex;align-items:center;gap:6px;background:none;border:0;padding:6px 0;color:var(--muted);font:inherit;font-size:12px;text-align:left;cursor:pointer}
+.quiet:hover{color:var(--ink)}
+.quiet svg{width:14px;height:14px;color:inherit}
+.act .quiet svg{color:inherit}
+.act .grow{flex:1}
+.then{margin-bottom:14px}
+h2.then{font-size:17px;margin:20px 0 12px}
+form.then{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end;gap:12px;max-width:760px;margin-top:12px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:20;display:flex;align-items:center;gap:12px;width:max-content;max-width:calc(100% - 24px);background:var(--card2);border:1px solid var(--a);border-radius:12px;padding:9px 10px 9px 16px;box-shadow:0 10px 30px rgba(0,0,0,.55);font-size:14px}
+.toast span{min-width:0;overflow-wrap:anywhere}
+.toast .x{color:var(--muted);font-size:22px;line-height:1;padding:4px 6px}
+.kept{list-style:none;margin:0;padding:0}
+.kept li{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line)}
+.kept li span{flex:1;min-width:0;overflow-wrap:anywhere}
+.set>.wide{grid-column:1/-1}
+#unwanted,#account{margin-top:16px}
 .film .links .btn{flex:1;min-width:0;padding:4px;gap:5px;font-size:12px}
 
 /* Missing */
@@ -272,6 +309,10 @@ ul.found{list-style:none;gap:10px}
   .now footer{padding-left:16px}
   .grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px 10px}
   .film .links{flex-direction:column;gap:5px}
+  form.then{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+  form.then .field:first-child{grid-column:1/-1}
+  .toast{left:12px;right:12px;bottom:74px;transform:none;width:auto;max-width:none}
+  .toast span{flex:1}
   .film p .logo{max-width:25px;margin-right:4px}.film p{font-size:11.5px;letter-spacing:-.01em}
   .logo~.cn{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .miss{gap:12px;padding:12px}.miss>.poster,.miss>.ph{width:88px}
@@ -308,6 +349,7 @@ SPRITE = """<svg class="sprite" aria-hidden="true">
 <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
 <symbol id="i-plus" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v8M8 12h8"/></symbol>
 <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+<symbol id="i-hide" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></symbol>
 </svg>"""
 
 # The CSP in web.py lets this script through by the hash of its content; the browser runs no other one.
@@ -393,6 +435,18 @@ p=Math.round(Math.min(1,Math.max(0,(t-a)/(b-a)))*100),bar=c.querySelector('.bar'
 bar.setAttribute('aria-valuenow',p);bar.firstElementChild.style.setProperty('--p',p+'%');
 c.querySelector('em').textContent=t<a?fill(words.soon,span(a-t)):t<b?fill(words.left,span(b-t)):words.over}};
 setInterval(tick,20000);
+// the server chosen under "More" goes to the front, on this device only
+const prefer=kind=>{for(const o of all('.opener')){const main=o.querySelector(':scope>a'),more=o.querySelector('details'),
+other=more&&more.querySelector('a[data-kind="'+kind+'"]');if(other){main.replaceWith(other);more.append(main);more.open=false}}};
+const kept=()=>{try{return localStorage.getItem('opener')}catch{return null}};
+if(kept())prefer(kept());
+document.addEventListener('click',ev=>{const a=ev.target.closest('.opener details a');if(!a)return;const kind=a.dataset.kind;
+try{localStorage.setItem('opener',kind)}catch{}setTimeout(()=>prefer(kind))});
+// "Not interested" and "Undo" reload the page: stay where the reader was
+for(const f of all('form[action="/hide"],form[action="/unhide"]'))f.addEventListener('submit',()=>{
+try{sessionStorage.setItem('place',location.pathname+' '+scrollY)}catch{}});
+try{const [path,y]=(sessionStorage.getItem('place')||'').split(' ');
+if(path===location.pathname){sessionStorage.removeItem('place');scrollTo({top:+y,behavior:'instant'})}}catch{}
 // back to the tab after a longer break: a fresh list
 document.addEventListener('visibilitychange',()=>{if(document.hidden)return;tick();
 if(document.querySelector('.upd')&&Date.now()-opened>300000)location.reload()});

@@ -49,6 +49,9 @@ All films, channels and posters here are made up (sample data).
 - **Plex:** collections shown as rows. For each row you choose separately: my home screen, everyone's home screen (including people you share with), recommended in the library. Places you change by hand in Plex stay until you change them in the panel.
 - **Jellyfin:** collections (without their own rows on the home screen).
 - **Web panel** (port 8484): what is on, what is missing from your library, settings, server status. Works on a phone too, also as a home screen icon.
+- **Not interested:** a button on a film card takes the film off the lists in the panel and out of the rows in Plex and Jellyfin, also its later broadcasts and on other channels. Nothing is deleted. You can undo it at once or restore it later in **Settings**.
+- **When is it on again:** each card shows the next broadcast (day, time, channel) and the other ones in the guide. **What was on?** finds the film a channel showed on a day and hour you pick, as far back as the guide reaches.
+- **One Open button:** it opens the film in Plex or Jellyfin; with both, the other one is under **More**, and the device remembers your choice.
 - **Setup wizard:** a new install is set up step by step, on a phone too, in English or Polish. It can be run again from **Settings**.
 - **Appearance:** the default orange look, or turquoise, chosen in **Settings**.
 - **Channel logos** next to films in the panel: those of your receiver, Plex or Jellyfin when the guide is theirs, else the ones named in the TV guide file (when the logo is on the same site as the guide).

@@ -33,6 +33,19 @@ def same_director(epg, lib):
                for a in map(plain, epg) for b in map(plain, lib))
 
 
+def title_key(title):
+    return norm(title).replace(" ", "")
+
+
+def same_film(a, b):
+    """Two broadcasts of one film, as the TV guide names them: the title, a year that fits and no other director."""
+    if title_key(a["title"]) != title_key(b["title"]):
+        return False
+    if a.get("year") and b.get("year") and abs(a["year"] - b["year"]) > 1:
+        return False
+    return same_director(a.get("dir"), b.get("dir"))
+
+
 def matcher(library, known=None):
     """library: [{id, t: title, o: original title, y: year, d: [directors], tmdb}].
     known: {title|year from the guide: [TMDB numbers]}, films that Radarr knows under another title."""

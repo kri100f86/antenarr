@@ -2,7 +2,7 @@
 so running the wizard again on a working install loses nothing. A new install is taken here after the first password."""
 import collections, copy, re, urllib.parse
 
-from . import config, guides, radarr, tvguide, web
+from . import config, guides, radarr, tvguide, unwanted, web
 from .i18n import mark, t
 from .servers import KINDS, reason
 
@@ -351,7 +351,7 @@ def done_step(engine, token, cfg):
               t("On TV, but not in your library: {films}", films=web.films_count(len(missing)))]
     body = '<ul class="found card">' + "".join(f'<li>{web.icon("film")}<span>{web.e(x)}</span></li>' for x in found) + "</ul>"
     examples = {(f["title"], f.get("year")): f for key in ("now", "today", "recent", "yesterday", "two_days_ago")
-                for f in rows.get(key, [])}
+                for f in unwanted.visible(rows.get(key, []))}
     if examples:
         pictures = config.load_json("logos.json", {})
         body += (f'<h2>{web.e(t("For example"))}</h2><div class="grid">'

@@ -6,7 +6,7 @@ import ast, base64, contextlib, glob, gzip, hashlib, http.client, io, json, lzma
 import unittest, urllib.error, urllib.parse, urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -2933,7 +2933,9 @@ class LanguageTest(Base):
         self.engine.run()
         pages = [self.ask("GET", "/").text]  # the sign-in page
         self.login()
-        for path in ("/", "/missing", "/missing?order=rating", "/settings", "/setup", "/setup?step=guide",
+        today = date.today().isoformat()
+        for path in ("/", "/missing", "/missing?order=rating", "/settings", "/setup", "/setup?step=guide", "/then",
+                     f"/then?ch=K0&day={today}&at=23:59", "/?hidden=x",
                      "/setup?step=channels", "/setup?step=radarr", "/setup?step=done", "/nothing-here", "/manifest.webmanifest"):
             pages.append(self.ask("GET", path).text)
         pages.append(self.ask("POST", "/settings", self.form(plex_url="x", radarr_url="x", epg_url="x",
