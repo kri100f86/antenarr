@@ -137,9 +137,12 @@ class Engine:
                 status["errors"].append(i18n.t("TV guide unavailable: {error}", error=reason(e)))
             if not cfg["channels"]:
                 return self.keep(status, i18n.t("No channels selected: choose them in Settings."))
-            if gone := tvguide.missing(cfg):  # e.g. another TV guide names them differently
-                status["errors"].append(i18n.n(len(gone), "{count} selected channel is not in the TV guide: check Settings.",
-                                               "{count} selected channels are not in the TV guide: check Settings."))
+            if gone := tvguide.lost(cfg):  # one the guide never had is only told in Settings
+                status["errors"].append(i18n.n(len(gone), "{count} selected channel has disappeared from the TV guide: {names}. "
+                                               "No new films will come from it; untick it in Settings to hide this.",
+                                               "{count} selected channels have disappeared from the TV guide: {names}. "
+                                               "No new films will come from them; untick them in Settings to hide this.",
+                                               names=", ".join(gone.values())))
             films = epg.films(cfg["channels"])
             if not films and epg.channels():
                 return self.keep(status, i18n.t("No films on the selected channels: a film is recognised by its category "

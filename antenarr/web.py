@@ -737,7 +737,8 @@ def settings(engine, token, problems=(), draft=None):
     ready = epg.current(source)  # not right after a change of the guide: the old list is still on disk
     every = cfg["channels"] + [c for c in known if ready and c not in cfg["channels"]]
     often = collections.Counter(known.values())  # two channels with one name are told apart by the identifier
-    labels = {c: f"{known[c]} ({c})" if often[known.get(c)] > 1 else known.get(c, c) for c in every}
+    absent = tvguide.remembered()  # names of ticks that this guide lacks
+    labels = {c: f"{known[c]} ({c})" if often[known.get(c)] > 1 else known.get(c) or absent.get(c, c) for c in every}
     chips = "".join(f'<a href="#{anchor}">{e(text)}</a>' for anchor, text in (
         ("servers", t("Servers")), ("radarr", "Radarr"),
         ("home", t("Home page")), ("rows", t("Rows")), ("guide", t("TV guide")), ("account", t("Account"))))
@@ -770,8 +771,14 @@ def settings(engine, token, problems=(), draft=None):
         warning = t("Each guide names channels its own way. After saving, check the ticked channels: "
                     "a channel the new guide does not have brings no films. Your ticks for the present guide "
                     "are kept for the way back.")
-        body += (f'<div class="err" role="alert" id="switched"{"" if changed else " hidden"}>{icon("alert")}'
-                 f'<span>{e(warning)}</span></div>')
+        url = stored["epg_url"]
+        listed = guides.country_of(url, stored["guide_country"])
+        saved = stored["guide"] if stored["guide"] in tvguide.OWN else url if listed else "own"
+        body += (f'<div class="err" role="alert" id="switched" data-saved="{e(saved)}" data-link="{e("" if listed else masked(url))}" '
+                 f'data-busy="{e(t("Checking which ticked channels this guide has…"))}" '
+                 f'data-failed="{e(t("Could not check. Refresh the page and try again."))}"{"" if changed else " hidden"}>'
+                 f'{icon("alert")}<span>{e(warning)}</span>'
+                 f'<button type="button" class="btn sm" hidden>{e(t("Keep the present guide"))}</button></div>')
     if not tvguide.chosen(cfg):
         body += f'<p class="note">{e(t("Choose a TV guide or type your own link, then save. Channels appear here after that."))}</p>'
     elif source and not ready:
@@ -779,10 +786,11 @@ def settings(engine, token, problems=(), draft=None):
                  "if this stays, the start page says why.")
         body += f'<p class="note">{e(wait)}</p>'
     if gone := tvguide.missing(stored):
-        names = ", ".join(labels.get(c, c) for c in gone[:10]) + (", …" if len(gone) > 10 else "")
-        body += errors([i18n.n(len(gone), "{count} ticked channel is not in this TV guide: {names}. No new films will come from it.",
-                               "{count} ticked channels are not in this TV guide: {names}. No new films will come from them.",
-                               names=names)])
+        note = i18n.n(len(gone), "{count} ticked channel is not in this TV guide and is skipped: {names}. It stays ticked "
+                      "for a guide that has it.", "{count} ticked channels are not in this TV guide and are skipped: {names}. "
+                      "They stay ticked for a guide that has them.",
+                      names=", ".join(labels.get(c) or absent.get(c, c) for c in gone))
+        body += f'<p class="note" id="lacking">{e(note)}</p>'
     search = e(t("Search channels"))
     body += (f'<div class="search">{icon("search")}<input type="search" id="search" placeholder="{search} ({len(every)})" '
              f'aria-label="{search}"></div><p class="note" id="none" hidden>{e(t("No such channel."))}</p><div class="channels">'
@@ -830,10 +838,54 @@ def save_receiver(form, s):
     return problems
 
 
+def link_picked(picked, typed, saved):
+    """The address of a guide by link that a form means: a ready one from the list, or what the field has, where
+    the saved address is shown with its secrets hidden."""
+    if picked in guides.URLS:
+        return picked
+    return saved if typed == masked(saved) else typed
+
+
 def guide_key(source):
     """Under which the ticks of a guide are kept. The address can carry a token: it is not written again."""
     kind = source.partition(":")[0]
     return kind if kind in tvguide.OWN else epg.source(source)
+
+
+def other_guide(before, after):
+    """Whether the ticks change hands: not at a new address of one receiver."""
+    return bool(before and after) and guide_key(before) != guide_key(after)
+
+
+def guide_check(form):
+    """Which ticked channels the guide picked in an unsaved form lacks. Asks saved servers only, saves nothing."""
+    cfg = config.load()
+    one = lambda name: form.get(name, [""])[0].strip()
+    picked, new = one("guide"), dict(cfg)
+    if picked in tvguide.OWN:
+        new["guide"] = picked
+        server = cfg["enigma2" if picked == "receiver" else picked]
+        if not server["url"] or picked != "receiver" and not server["key"]:
+            return {"ok": False, "text": t("Its channels can be checked once the server or receiver is saved.")}
+    else:
+        new.update(guide="", epg_url=link_picked(picked, one("epg_url"), cfg["epg_url"]))
+        if not re.fullmatch(r"https?://[!-~]+", new["epg_url"]):
+            return {"ok": False, "text": t("The TV guide address must start with http:// or https://")}
+    before, after = tvguide.chosen(cfg), tvguide.chosen(new)
+    returned = cfg["kept_channels"].get(guide_key(after)) if other_guide(before, after) else None
+    try:
+        there = tvguide.offered(new)
+    except Exception as ex:
+        log.warning("TV guide, channels: %s", reason(ex))
+        return {"ok": False, "text": t("Could not check which channels this guide has: {error}", error=reason(ex))}
+    known = {**tvguide.remembered(), **epg.names()}
+    gone = [c for c in returned or form.get("channel", []) if c not in there]
+    text = i18n.n(len(gone), "{count} ticked channel is not in this guide: {names}. It will be skipped and stays ticked.",
+                  "{count} ticked channels are not in this guide: {names}. They will be skipped and stay ticked.",
+                  names=", ".join(known.get(c, c) for c in gone)) if gone else t("This guide has all your ticked channels.")
+    if returned:
+        text = t("The ticks you had with this guide come back.") + " " + text
+    return {"ok": not gone, "text": text}
 
 
 def save_settings(form):
@@ -897,11 +949,8 @@ def save_settings(form):
             problems.append(t("{name}: for its TV guide, type the address and the token or key in the Servers section.",
                               name=cfg["guide"].capitalize()))
     else:
-        if picked in guides.URLS:  # a ready guide from the list; "own" and pages opened before an update use the field
-            url = picked
-        elif url == masked(cfg["epg_url"]):  # left as shown
-            url = cfg["epg_url"]
-        elif "***" in url:
+        url = link_picked(picked, url, cfg["epg_url"])  # pages opened before an update use the field
+        if url != cfg["epg_url"] and "***" in url:
             problems.append(t("Type the whole TV guide address again: *** only stands for its hidden part."))
         # a new install in English has no TV guide yet: the rest can be saved first
         if (url or cfg["epg_url"]) and not re.fullmatch(r"https?://[!-~]+", url):
@@ -909,9 +958,8 @@ def save_settings(form):
         cfg["guide_country"] = guides.country_of(url, one("guide_country", cfg["guide_country"]))
         cfg["epg_url"] = url
     chosen, had, after = form.get("channel", []), cfg["channels"], tvguide.chosen(cfg)
-    switched = bool(before and after) and guide_key(before) != guide_key(after)  # not a new address of one receiver
-    returned = cfg["kept_channels"].get(guide_key(after)) if switched else None
-    cfg["channels"] = returned or chosen
+    switched = other_guide(before, after)
+    cfg["channels"] = (switched and cfg["kept_channels"].get(guide_key(after))) or chosen
     if not cfg["channels"] and (had or epg.channels()):
         problems.append(t("Choose at least one channel."))
     if switched and (chosen or had):  # the ticks of the guide left are kept for the way back
@@ -1189,6 +1237,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(location="/")
         if path == "/radarr":
             return self.add_movie(token, value("film"), value("tmdb"), by_rating(value("order")))
+        if path == "/guide-check":
+            return self.reply(json.dumps(guide_check(form)), kind="application/json")
         if path == "/settings":
             with config.LOCK:
                 problems, draft = save_settings(form)

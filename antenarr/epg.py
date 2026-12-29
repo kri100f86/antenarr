@@ -1,5 +1,5 @@
 """A TV guide in XMLTV format: download, channels, films."""
-import collections, contextlib, gzip, hashlib, lzma, os, re, time, urllib.error, urllib.request, zipfile
+import collections, contextlib, gzip, hashlib, lzma, os, re, tempfile, time, urllib.error, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 import xml.parsers.expat
 from datetime import datetime, timezone
@@ -70,25 +70,30 @@ def current(url):
     return bool(url) and config.load_json("epg.json", {}).get("source") == source(url) and os.path.exists(config.path("epg.gz"))
 
 
+def _fetch(url, target, etag=None):
+    """Writes the file at this address down. Returns its ETag."""
+    req = urllib.request.Request(url, headers={"User-Agent": "antenarr/1.0"})
+    if etag:
+        req.add_header("If-None-Match", etag)
+    with net.PUBLIC.open(req, timeout=180) as r, open(target, "wb") as fh:
+        size = 0
+        while chunk := r.read(1 << 20):
+            size += len(chunk)
+            if size > MAX_BYTES:
+                too_big()
+            fh.write(chunk)
+        return r.headers.get("ETag")
+
+
 def download(url):
     """Downloads the guide at most once in 3 hours, with an ETag. True when a new version arrived."""
     meta = config.load_json("epg.json", {})
     have = current(url)
     if have and time.time() - meta.get("checked", 0) < 3 * 3600:
         return False
-    req = urllib.request.Request(url, headers={"User-Agent": "antenarr/1.0"})
-    if have and meta.get("etag"):
-        req.add_header("If-None-Match", meta["etag"])
     tmp = config.path("epg.tmp")
     try:
-        with net.PUBLIC.open(req, timeout=180) as r, open(tmp, "wb") as fh:
-            size = 0
-            while chunk := r.read(1 << 20):
-                size += len(chunk)
-                if size > MAX_BYTES:
-                    too_big()
-                fh.write(chunk)
-            etag = r.headers.get("ETag")
+        etag = _fetch(url, tmp, meta.get("etag") if have else None)
     except urllib.error.HTTPError as e:
         if e.code != 304:
             raise
@@ -227,9 +232,9 @@ def _version():
         return 0
 
 
-def _names():
+def _names(source=None):
     out = {}
-    for el in elements(config.path("epg.gz"), "channel"):
+    for el in elements(source or config.path("epg.gz"), "channel"):
         ident = el.get("id")
         if ident and ident not in out:
             shown = [n for n in ((d.text or "").strip() for d in el.findall("display-name")) if n]
@@ -251,6 +256,22 @@ def names():
 
 def channels():
     return list(names())
+
+
+def channel_list(url):
+    """{identifier: name} of the guide at an address that is not the chosen one (yet): nothing of it is kept."""
+    if current(url):
+        return names()
+    handle, tmp = tempfile.mkstemp(suffix=".tmp", dir=config.STATE_DIR)  # the engine may be downloading too
+    os.close(handle)
+    try:
+        _fetch(url, tmp)
+        found = _names(tmp)
+    finally:
+        os.remove(tmp)
+    if not found:
+        raise ValueError(i18n.t("the file has no TV guide in it"))
+    return found
 
 
 def missing(url, selected):

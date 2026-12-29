@@ -48,13 +48,13 @@ def _plex_film(m, media):
                  m.get("summary"), tags("Genre"), tags("Director"), tags("Role"))
 
 
-def _plex(server):
+def _plex_lineups(server):
+    """[(guide, {channel: (name, logo)}, {kind: {value in the grid: channel}})] of the DVRs of Plex."""
     guides = [g for d in _list(server.get("/livetv/dvrs").get("Dvr"))
               if NAME.fullmatch(g := str(d.get("epgIdentifier") or ""))]
-    channels, films, programmes = {}, {}, False
-    now = int(time.time())
+    out = []
     for guide in dict.fromkeys(guides):
-        by = {"id": {}, "sign": {}, "number": {}, "title": {}}
+        channels, by = {}, {"id": {}, "sign": {}, "number": {}, "title": {}}
         for c in _list(server.get(f"/{guide}/lineups/dvr/channels").get("Channel")):
             ident, name = str(c.get("id") or c.get("gridKey") or ""), clean(c.get("title") or c.get("callSign"))[:80]
             if not ident or not name:
@@ -63,6 +63,17 @@ def _plex(server):
             for field, kind in (("id", "id"), ("gridKey", "id"), ("callSign", "sign"), ("vcn", "number"), ("title", "title")):
                 if c.get(field):
                     by[kind].setdefault(str(c[field]), ident)
+        out.append((guide, channels, by))
+    if not any(channels for _, channels, _ in out):
+        raise RuntimeError(i18n.t("Plex has no TV guide: set up live television in Plex first"))
+    return out
+
+
+def _plex(server):
+    channels, films, programmes = {}, {}, False
+    now = int(time.time())
+    for guide, stations, by in _plex_lineups(server):
+        channels.update(stations)
         for day in range(-BEHIND, AHEAD):  # a day at a time: a week of all channels is a lot for one answer
             # Plex reads "beginsAt<=" and "endsAt>=": what is on at any time of this day
             box = server.get(f"/{guide}/grid", type=1, **{"beginsAt<": now + (day + 1) * 86400, "endsAt>": now + day * 86400})
@@ -71,21 +82,29 @@ def _plex(server):
                     programmes = True
                     if (ident := _plex_channel(media, by)) and (f := _plex_film(m, media)):
                         films[ident, f["start"]] = f
-    if not guides or not channels:
-        raise RuntimeError(i18n.t("Plex has no TV guide: set up live television in Plex first"))
     if not programmes:  # the guide at hand is better than an empty one
         raise RuntimeError(i18n.t("Plex has not downloaded its TV guide yet"))
     return channels, [(ident, f) for (ident, _), f in films.items()]
 
 
+def _ask(kind, cls, cfg, what, timeout=120):
+    try:
+        return what(cls(cfg, timeout=timeout))
+    except RuntimeError as ex:
+        raise RuntimeError(f"{kind}: {ex}") from None
+    except Exception as ex:
+        raise _problem(kind, ex) from None
+
+
 def plex(cfg):
     """cfg: the Plex settings. ({channel: (name, logo)}, [(channel, film)]) of the guide of Plex."""
-    try:
-        return _plex(Plex(cfg, timeout=120))
-    except RuntimeError as ex:
-        raise RuntimeError(f"Plex: {ex}") from None
-    except Exception as ex:
-        raise _problem("Plex", ex) from None
+    return _ask("Plex", Plex, cfg, _plex)
+
+
+def plex_stations(cfg):
+    """{channel: (name, logo)} alone, to tell what this guide would have."""
+    return _ask("Plex", Plex, cfg, lambda server: {k: v for _, channels, _ in _plex_lineups(server)
+                                                   for k, v in channels.items()}, timeout=30)
 
 
 def plex_logo(cfg, address):
@@ -117,7 +136,7 @@ def _jellyfin_film(p):
                  p.get("Overview"), genres, number=p.get("IndexNumber"))
 
 
-def _jellyfin(server):
+def _jellyfin_stations(server):
     channels = {}
     for c in _list(server.call("/LiveTv/Channels", enableImages="true", enableUserData="false").get("Items")):
         ident, name = str(c.get("Id") or ""), clean(c.get("Name"))[:80]
@@ -127,6 +146,11 @@ def _jellyfin(server):
             channels[ident] = (name, f"{ident} {tag}" if NAME.fullmatch(tag) else "")
     if not channels:
         raise RuntimeError(i18n.t("Jellyfin has no TV channels: set up Live TV in Jellyfin first"))
+    return channels
+
+
+def _jellyfin(server):
+    channels = _jellyfin_stations(server)
     now, films, start = time.time(), [], 0
     window = {"minEndDate": _stamp(now - BEHIND * 86400), "maxStartDate": _stamp(now + AHEAD * 86400)}
     while True:
@@ -147,12 +171,12 @@ def _jellyfin(server):
 
 def jellyfin(cfg):
     """cfg: the Jellyfin settings. ({channel: (name, logo)}, [(channel, film)]) of the guide of Jellyfin."""
-    try:
-        return _jellyfin(Jellyfin(cfg, timeout=120))
-    except RuntimeError as ex:
-        raise RuntimeError(f"Jellyfin: {ex}") from None
-    except Exception as ex:
-        raise _problem("Jellyfin", ex) from None
+    return _ask("Jellyfin", Jellyfin, cfg, _jellyfin)
+
+
+def jellyfin_stations(cfg):
+    """{channel: (name, logo)} alone, to tell what this guide would have."""
+    return _ask("Jellyfin", Jellyfin, cfg, _jellyfin_stations, timeout=30)
 
 
 def jellyfin_logo(cfg, ref):

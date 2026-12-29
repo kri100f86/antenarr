@@ -982,14 +982,17 @@ class EpgTest(Base):
         self.tv.data = programme(self.now).replace(b'<channel id="K1"/><channel id="K2"/>', b'<channel id="Nowy"/>')
         url = config.load()["epg_url"]
         self.assertEqual(epg.missing(url, ["K0", "K1"]), [])  # nothing downloaded yet
-        self.assertIn("2 wybranych kanałów nie ma w programie TV", " ".join(self.engine.run()["errors"]))
+        self.assertEqual(self.engine.run()["errors"], [])  # ones the guide never had are skipped quietly
         self.assertEqual(epg.missing(url, ["K0", "K1"]), ["K1"])
         self.assertEqual(epg.missing(url + "?other", ["K1"]), [])
         self.assertEqual(config.load()["channels"], ["K0", "K1", "K2"])  # they stay ticked
         self.login()
         page = self.ask("GET", "/settings").text
-        self.assertIn("2 zaznaczonych kanałów nie ma w tym programie TV: K1, K2.", page)
+        self.assertIn("2 zaznaczonych kanałów nie ma w tym programie TV, więc są pomijane: K1, K2.", page)
         self.assertIn('value="K1" checked', page)
+        self.tv.data = self.tv.data.replace(b'<channel id="K0"/>', b"")
+        config.save_json("epg.json", {})  # due for a new download
+        self.assertIn("1 wybrany kanał zniknął z programu TV: K0.", " ".join(self.engine.run()["errors"]))
 
     def test_films_in_foreign_guides(self):
         def entry(title, category, more="", lang="de", date="2019", director=True):
@@ -2451,6 +2454,16 @@ class ReceiverTest(Base):
         self.pick(channel=["tvp1.pl"], enigma2_url="192.0.2.1")
         self.assertEqual(config.load()["channels"], ["tvp1.pl"])
 
+    def test_check_before_the_receiver_is_chosen(self):
+        self.pick()  # saved with the address, then back to the link
+        self.pick(guide="own")
+        config.save(dict(config.load(), kept_channels={}))
+        self.box.seen.clear()
+        form = self.form(guide="receiver", channel=["tvp1.pl", "tvp2.pl", "other.pl"])
+        answer = json.loads(self.ask("POST", "/guide-check", form).text)
+        self.assertIn("nie ma w tym programie: Inny.", answer["text"])
+        self.assertEqual({(method, "epg" in path) for method, path, _ in self.box.seen}, {("GET", False)})
+
     def test_settings_of_the_receiver(self):
         page = self.ask("GET", "/settings").text
         self.assertRegex(page, r'name="guide" value="receiver"[^>]*>')
@@ -2641,9 +2654,89 @@ class ServerGuideTest(Base):
         self.pick("plex")
         self.assertEqual(self.engine.run()["errors"], [])
         self.plex.guides = {"tv.plex.providers.epg.cloud:15": (lineup[:1], shown)}  # set up again, with fewer channels
-        self.assertIn("1 wybranego kanału nie ma w programie TV", " ".join(self.read_again()["errors"]))
+        self.assertIn("1 wybrany kanał zniknął z programu TV: TVP 2.", " ".join(self.read_again()["errors"]))
         self.assertEqual(self.titles("TVP 2"), ["Stary z Plexa"])
-        self.assertIn("1 zaznaczonego kanału nie ma w tym programie TV: TVP 2.", self.ask("GET", "/settings").text)
+        self.assertIn("1 zaznaczonego kanału nie ma w tym programie TV, więc jest pomijany: TVP 2.",
+                      self.ask("GET", "/settings").text)
+
+    def shrink(self):
+        """Plex with the first channel of the lineup only. Returns how to put it back."""
+        before = dict(self.plex.guides)
+        self.plex.guides = {g: (channels[:1], shown) for g, (channels, shown) in before.items()}
+        return lambda: setattr(self.plex, "guides", before)
+
+    def test_a_channel_the_guide_never_had_is_skipped_quietly(self):
+        self.shrink()
+        self.pick("plex")
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.assertEqual(self.read_again()["errors"], [])
+        self.assertEqual(config.load()["channels"], ["tvp1.pl", "tvp2.pl"])  # the tick stays
+        page = self.ask("GET", "/settings").text
+        self.assertIn('id="lacking">1 zaznaczonego kanału nie ma w tym programie TV, więc jest pomijany: TVP 2.', page)
+        self.assertRegex(page, r'value="tvp2\.pl" checked')
+        self.pick("own")
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.assertNotIn('id="lacking"', self.ask("GET", "/settings").text)
+
+    def test_a_channel_that_disappears_is_told_until_unticked_or_back(self):
+        self.pick("plex")
+        self.assertEqual(self.engine.run()["errors"], [])
+        restore = self.shrink()
+        told = "1 wybrany kanał zniknął z programu TV: TVP 2."
+        for _ in range(2):
+            self.assertIn(told, " ".join(self.read_again()["errors"]))
+        restore()
+        self.assertEqual(self.read_again()["errors"], [])
+        self.shrink()
+        self.assertIn(told, " ".join(self.read_again()["errors"]))
+        self.pick("plex", channel=["tvp1.pl"])
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.pick("plex", channel=["tvp1.pl", "tvp2.pl"])
+        self.assertIn(told, " ".join(self.engine.run()["errors"]))
+        self.pick("jellyfin")
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.pick("plex")  # chosen anew without it: Settings tells, the start page does not
+        self.assertEqual(self.engine.run()["errors"], [])
+
+    def check(self, guide, **fields):
+        fields.setdefault("epg_url", self.tv.url + "/tv.xml")
+        fields.setdefault("channel", config.load()["channels"])
+        r = self.ask("POST", "/guide-check", self.form(guide=guide, **fields))
+        self.assertEqual(r.status, 200)
+        return json.loads(r.text)
+
+    def test_check_before_a_guide_is_chosen(self):
+        self.shrink()
+        before = (config.load(), read("epg.gz"), read("epg.json"), sorted(os.listdir(config.STATE_DIR)))
+        self.plex.seen.clear()
+        self.assertEqual(self.check("plex"), {"ok": False, "text": "1 zaznaczonego kanału nie ma w tym programie: TVP 2. "
+                                                                   "Będzie pomijany, zaznaczenie zostaje."})
+        self.assertEqual({method for method, _, _ in self.plex.seen}, {"GET"})
+        self.assertNotIn("/grid", " ".join(path for _, path, _ in self.plex.seen))  # the channels only
+        self.jelly.seen.clear()
+        self.assertEqual(self.check("jellyfin"), {"ok": True, "text": "Ten program ma wszystkie zaznaczone kanały."})
+        self.assertNotIn("Programs", " ".join(path for _, path, _ in self.jelly.seen))
+        self.files["/other.xml"] = b'<tv><channel id="tvp1.pl"><display-name>TVP 1</display-name></channel></tv>'
+        self.assertIn("nie ma w tym programie: TVP 2.", self.check("own", epg_url=self.tv.url + "/other.xml")["text"])
+        self.files["/other.xml"] = b"<tv></tv>"
+        self.assertIn("Nie udało się sprawdzić kanałów", self.check("own", epg_url=self.tv.url + "/other.xml")["text"])
+        self.assertIn("Nie udało się sprawdzić kanałów", self.check("own", epg_url=self.tv.url + "/none.xml")["text"])
+        self.assertIn("musi zaczynać się od http", self.check("own", epg_url="file:///etc/passwd")["text"])
+        self.assertIn("po zapisaniu serwera albo dekodera", self.check("receiver")["text"])
+        self.plex.fail = [("GET", "/livetv/dvrs", 401)]
+        self.assertIn("Plex: serwer odrzucił token lub klucz (HTTP 401)", self.check("plex")["text"])
+        self.assertEqual((config.load(), read("epg.gz"), read("epg.json"), sorted(os.listdir(config.STATE_DIR))), before)
+        token, self.token = self.token, "other"
+        self.assertEqual(self.ask("POST", "/guide-check", self.form(guide="plex")).status, 303)
+        self.token = token
+
+    def test_check_on_the_way_back(self):
+        self.pick("plex")
+        self.engine.run()
+        self.pick("plex", channel=["tvp1.pl"])
+        answer = self.check("own", channel=["tvp1.pl"])
+        self.assertEqual(answer, {"ok": True, "text": "Wróci zaznaczenie z czasu, gdy ten program był wybrany. "
+                                                     "Ten program ma wszystkie zaznaczone kanały."})
 
     def test_without_a_guide_there(self):
         self.pick("plex")
@@ -2845,7 +2938,7 @@ class LanguageTest(Base):
             for guide in items:
                 self.assertTrue(guide.url.startswith("https://") and "?" not in guide.url, guide.url)
                 self.assertIn(f'value="{guide.url}"', page)
-        self.assertIn('id="switched" hidden', page)  # shown by the script when another guide is picked
+        self.assertRegex(page, r'id="switched"[^>]* hidden>')  # shown by the script when another guide is picked
         self.assertIn("8 minionych dni", page)
         french = "https://xmltvfr.fr/xmltv/xmltv.xz"  # listed under more than one country
         for country, expected in (("BE", "BE"), ("", "BE"), ("PL", "FR")):
@@ -2868,7 +2961,8 @@ class LanguageTest(Base):
         self.assertEqual(config.load()["epg_url"], "https://example.org/tv.xml")
         r = self.ask("POST", "/settings", self.form(guide=french, guide_country="CH", days="x"))  # a form with an error
         self.assertEqual((picked(r.text), chosen(r.text)), ([french], ["CH"]))
-        self.assertIn('id="switched">', r.text)
+        self.assertIn('id="switched"', r.text)
+        self.assertNotRegex(r.text, r'id="switched"[^>]* hidden>')
 
     def test_english_guide_categories(self):
         for kind in ("movie", "movies", "feature film", "drama movie", "film / thriller", "western"):

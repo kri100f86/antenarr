@@ -182,7 +182,9 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
 .search svg{position:absolute;left:12px;top:11px;color:var(--muted)}
 .search input[type=search]{padding-left:38px}
 .guides{display:flex;flex-direction:column;gap:6px}
-.guides[hidden],.err[hidden],#box[hidden],#link[hidden]{display:none}
+.guides[hidden],.err[hidden],#box[hidden],#link[hidden],#switched .btn[hidden]{display:none}
+#switched{flex-wrap:wrap;scroll-margin-bottom:140px}#switched span{flex:1;min-width:220px;overflow-wrap:anywhere}
+#switched.fine{background:rgba(53,194,122,.11);border-color:rgba(53,194,122,.35)}#switched.fine svg{color:var(--ok)}
 #box{display:flex;flex-direction:column;gap:12px}
 .guides h3{font-size:14px;margin:6px 0 0}
 .check.guide{display:flex;align-items:flex-start;padding:9px 12px}
@@ -294,18 +296,34 @@ if(q){q.oninput=()=>{const t=q.value.trim().toLowerCase();let n=0;
 for(const l of all('.channels label'))n+=!(l.hidden=!l.textContent.toLowerCase().includes(t));
 document.getElementById('none').hidden=n>0};
 q.onkeydown=ev=>{if(ev.key==='Enter')ev.preventDefault()}}
-// TV guides: those of the chosen country only, and a warning before another guide is saved
+// TV guides: those of the chosen country only. Before another one is saved: which ticked channels it lacks
 const country=document.getElementById('country');
-if(country){const link=document.getElementById('epg_url'),warn=document.getElementById('switched'),typed=link.value,
-picked=()=>(document.querySelector('input[name=guide]:checked')||{}).value,old=picked();
-const check=()=>{const v=picked(),box=v==='receiver';document.getElementById('box').hidden=!box;
+if(country){const link=document.getElementById('epg_url'),warn=document.getElementById('switched'),
+picked=()=>(document.querySelector('input[name=guide]:checked')||{}).value,
+note=warn&&warn.querySelector('span'),general=note&&note.textContent,back=warn&&warn.querySelector('button');
+let asked=0;
+const look=async(n,bring)=>{const data=new URLSearchParams();
+for(const [k,v] of new FormData(warn.closest('form')))if(['token','guide','epg_url','channel'].includes(k))data.append(k,v);
+note.textContent=warn.dataset.busy;
+try{const r=await(await fetch('/guide-check',{method:'POST',body:data})).json();
+if(n===asked){note.textContent=r.text;warn.classList.toggle('fine',r.ok);
+if(bring&&!r.ok)warn.scrollIntoView({block:'nearest'})}}
+catch{if(n===asked)note.textContent=warn.dataset.failed}};
+// ask: not while a link is being typed; bring: scroll to a warning, which can be off the screen
+const check=(ask,bring)=>{const v=picked(),box=v==='receiver';document.getElementById('box').hidden=!box;
 document.getElementById('link').hidden=box||v==='plex'||v==='jellyfin';
-if(warn)warn.hidden=!old||picked()===old&&!(old==='own'&&link.value!==typed)};
+if(!warn)return;const n=++asked,d=warn.dataset;
+warn.hidden=!v||v===d.saved&&!(v==='own'&&link.value!==d.link);
+note.textContent=general;warn.classList.remove('fine');
+if(ask&&!warn.hidden)look(n,bring)};
 const show=()=>{for(const l of all('.guides'))l.hidden=l.dataset.country!==country.value};
 for(const h of all('.guides h3'))h.remove();
-country.onchange=show;show();check();
-for(const r of all('input[name=guide]'))r.onchange=check;
-link.oninput=()=>{document.getElementById('own').checked=true;check()}}
+if(back){back.hidden=false;back.onclick=()=>{for(const r of all('input[name=guide]'))if(r.value===warn.dataset.saved){
+r.checked=true;const g=r.closest('.guides');if(g){country.value=g.dataset.country;show()}}
+link.value=warn.dataset.link;check()}}
+country.onchange=show;show();check(true);
+for(const r of all('input[name=guide]'))r.onchange=()=>check(true,true);
+link.oninput=()=>{document.getElementById('own').checked=true;check()};link.onchange=()=>check(true)}
 // a poster did not load: the other server, then the backing with the title
 for(const i of all('.poster img')){const next=()=>{const u=i.dataset.next;if(u){delete i.dataset.next;i.src=u}else i.remove()};
 i.addEventListener('error',next);if(i.complete&&!i.naturalWidth)next()}

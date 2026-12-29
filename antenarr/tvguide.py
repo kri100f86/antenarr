@@ -11,10 +11,11 @@ from .match import channel_key
 REFRESH = 3 * 3600  # seconds between readings, as for a guide by link
 KEEP = 8 * 86400  # how long a film that has been on is remembered: the rows and "Missing" go back 7 days
 SERIES = 3  # this many different episode numbers of one title in the guide: a series, not films
-# "guide" in the settings -> (its part of the settings, how the guide and a channel logo are read, the program)
-OWN = {"receiver": ("enigma2", receiver.read, receiver.logo, "Enigma2"),
-       "plex": ("plex", servertv.plex, servertv.plex_logo, "Plex"),
-       "jellyfin": ("jellyfin", servertv.jellyfin, servertv.jellyfin_logo, "Jellyfin")}
+# "guide" in the settings -> (its part of the settings, how the guide, its channels alone and a channel logo are
+# read, the program)
+OWN = {"receiver": ("enigma2", receiver.read, receiver.stations, receiver.logo, "Enigma2"),
+       "plex": ("plex", servertv.plex, servertv.plex_stations, servertv.plex_logo, "Plex"),
+       "jellyfin": ("jellyfin", servertv.jellyfin, servertv.jellyfin_stations, servertv.jellyfin_logo, "Jellyfin")}
 
 
 def chosen(cfg):
@@ -42,12 +43,53 @@ def missing(cfg):
     return epg.missing(chosen(cfg), cfg["channels"])
 
 
+def offered(cfg):
+    """{channel identifier: name} that a guide would have, asked before it is chosen. cfg: the settings with it.
+    Nothing is saved."""
+    if cfg["guide"] not in OWN:
+        return epg.channel_list(cfg["epg_url"])
+    settings, _, stations, *_ = OWN[cfg["guide"]]
+    known = _known(cfg, config.load_json("receiver.json", {}))
+    found = {}
+    for name, _ in stations(cfg[settings]).values():
+        if key := channel_key(name):
+            ident, shown, _ = known.get(key) or [name, name, ""]
+            found.setdefault(ident, shown)
+    return found
+
+
+def lost(cfg):
+    """{identifier: name} of the ticked channels that the chosen guide had and has no more. One it never had is
+    skipped without a word. What it has had is remembered from the day it was chosen."""
+    if cfg["guide"] not in OWN:
+        there = epg.names() if epg.current(cfg["epg_url"]) else {}
+    else:  # the file also lists channels for their past films only, so ask what the reading found
+        names = epg.names()
+        there = {c: names.get(c, c) for c in _read(cfg).get("channels", ())}
+    if not there:  # not read yet
+        return {}
+    source, seen = epg.source(chosen(cfg)), config.load_json("guide-seen.json", {})
+    had = seen.get("channels", {}) if seen.get("source") == source else {}
+    if (now := {**had, **there}) != had:
+        config.save_json("guide-seen.json", {"source": source, "channels": now})
+    return {c: had[c] for c in cfg["channels"] if c in had and c not in there}
+
+
+def remembered():
+    """{identifier: name} of channels that some guide had, to name ticks that the present one lacks."""
+    found = dict(config.load_json("guide-seen.json", {}).get("channels") or {})
+    for ident, name, _ in (config.load_json("receiver.json", {}).get("link") or {}).values():
+        if name != ident or ident not in found:  # a tick kept without a name is listed by its identifier
+            found[ident] = name
+    return found
+
+
 def logos(cfg):
     """{channel identifier: (what tells the picture apart, how to fetch it)}: the logos of the receiver or server
     the guide is from."""
     if not (saved := _read(cfg)):
         return {}
-    settings, _, fetch, _ = OWN[cfg["guide"]]
+    settings, _, _, fetch, _ = OWN[cfg["guide"]]
     return {ident: (f"{saved['source']} {ref}", functools.partial(fetch, cfg[settings], ref))
             for ident, ref in saved["logos"].items()}
 
@@ -128,7 +170,7 @@ def update(cfg):
     # _read(): nothing of it is saved right after an update of the app, which read the guide without the logos
     if not switching and _read(cfg) and time.time() - meta.get("checked", 0) < REFRESH:
         return False
-    settings, read, _, program = OWN[cfg["guide"]]
+    settings, read, _, _, program = OWN[cfg["guide"]]
     saved = config.load_json("receiver.json", {})  # the name from when only the receiver had a guide of its own
     known = _known(cfg, saved)  # before the file of the guide by link is replaced
     channels, found = read(cfg[settings])

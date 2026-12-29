@@ -66,14 +66,19 @@ class Box(Server):
             raise RuntimeError(i18n.t("no OpenWebif answers at this address"))
         return _list(found["services"])
 
-    def guide(self):
-        """({channel address: (name, logo)}, programmes) of the first channel list (bouquet) of the receiver."""
+    def stations(self):
+        """({channel address: (name, logo)} of the first channel list (bouquet) of the receiver, its address)."""
         lists = (str(x.get("servicereference")) for x in self.services())
         first = next((ref for ref in lists if "FROM BOUQUET" in ref), None)
         channels = {str(x.get("servicereference")): (clean(x.get("servicename"))[:80], picon(x.get("picon")))
                     for x in self.services(sRef=first, picon=1) if broadcast(x.get("servicereference"))} if first else {}
         if not channels:
             raise RuntimeError(i18n.t("the first channel list of the receiver has no TV channels"))
+        return channels, first
+
+    def guide(self):
+        """({channel address: (name, logo)}, programmes) of that list."""
+        channels, first = self.stations()
         return channels, _list(self.call("/api/epgmulti", bRef=first).get("events"))
 
 
@@ -113,6 +118,14 @@ def film(event):
     return {"start": start, "stop": start + length, "title": title, "episode": episode,
             "year": int(year[1]) if year else None, "dir": people(DIRECTOR), "cast": people(CAST),
             "genre": genre, "text": epg.shorten(text)}
+
+
+def stations(cfg):
+    """{channel: (name, logo)} without the programmes, to tell what this guide would have."""
+    try:
+        return Box(cfg, timeout=30).stations()[0]
+    except Exception as ex:
+        raise RuntimeError(problem(ex)) from None
 
 
 def read(cfg):
