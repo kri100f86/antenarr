@@ -1645,11 +1645,9 @@ class RadarrTest(Base):
         self.assertEqual([(x["via"], x["tmdb"], x["t"], x["o"], x["y"]) for x in data["films"]],
                          [("radarr", 77, "Nieobecny", "The Absent", 2010)])
         page = self.card("/mine")
-        for text in ("Dodane przez Radarr", "Nieobecny (2010)", "The Absent", "Dodane ", ">czeka<",
-                     'href="http://radarr.dom/movie/77"'):
+        for text in ("<h1>", "Zebrane</h1>", "<b>0</b><span>W bibliotece</span>", "Jeszcze nic"):
             self.assertIn(text, page)
-        self.assertIn("<b>0</b><span>W bibliotece</span>", page)
-        self.assertIn("<b>1</b><span>Czeka</span>", page)
+        self.assertNotIn("Nieobecny", page)  # still waited for: not shown
         # it arrives: noted by the hourly refresh, with a button to every server that has it
         self.plex.films.append({"ratingKey": "14", "title": "The Absent", "year": 2010, "Guid": [{"id": "tmdb://77"}]})
         self.jelly.films.append({"Id": "bb2", "Name": "The Absent", "ProductionYear": 2010, "ProviderIds": {"Tmdb": "77"}})
@@ -1657,17 +1655,20 @@ class RadarrTest(Base):
         self.engine.run()
         self.assertTrue(json.loads(read("thanks.json"))["films"][0]["seen"])
         page = self.card("/mine")
+        for text in ("Dodane przez Radarr", "Nieobecny (2010)", "The Absent", "Dodane ", 'href="http://radarr.dom/movie/77"'):
+            self.assertIn(text, page)
         self.assertIn(">jest w bibliotece<", page)
         self.assertIn("<b>1</b><span>W bibliotece</span>", page)
         self.assertIn('class="btn sm srvb', page)
         self.assertIn("bb2", page)
-        # removed again: still counted, and said so
+        # removed again: gone from the page, the record stays
         self.plex.films.pop(), self.jelly.films.pop()
         self.engine.reload = True
         self.engine.run()
         page = self.card("/mine")
-        self.assertIn("już nie ma w bibliotece", page)
-        self.assertIn("<b>1</b><span>W bibliotece</span>", page)
+        self.assertNotIn("Nieobecny", page)
+        self.assertIn("<b>0</b><span>W bibliotece</span>", page)
+        self.assertTrue(json.loads(read("thanks.json"))["films"][0]["seen"])
 
     def test_thanks_outlives_the_memory_of_radarr(self):
         self.on()
@@ -1681,6 +1682,9 @@ class RadarrTest(Base):
         self.engine.reload = True
         self.engine.run()
         self.assertEqual([x["tmdb"] for x in json.loads(read("thanks.json"))["films"]], [77])
+        self.plex.films.append({"ratingKey": "14", "title": "The Absent", "year": 2010, "Guid": [{"id": "tmdb://77"}]})
+        self.engine.reload = True
+        self.engine.run()
         self.assertIn("Nieobecny (2010)", self.card("/mine"))
 
     def test_thanks_leaves_out_what_radarr_or_the_library_had(self):

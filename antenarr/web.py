@@ -212,7 +212,7 @@ def connections(cfg, engine):
 def page(engine, token, path, title, name, body, top="", head=""):
     count = len(unwanted.visible(engine.status.get("missing", [])))
     links = [("/", "tv", t("Now"), ""), ("/program", "cal", t("Guide"), ""),
-             ("/missing", "miss", t("Missing"), f'<span class="count">{count}</span>' if count else ""), ("/mine", "heart", t("Mine"), "")]
+             ("/missing", "miss", t("Missing"), f'<span class="count">{count}</span>' if count else ""), ("/mine", "heart", t("Collected"), "")]
     on = lambda url: ' on" aria-current="page' if url == path else ""
     side = "".join(f'<a class="nav{on(url)}" href="{url}">{icon(i)}{e(text)}{extra}</a>' for url, i, text, extra in links)
     tabs = "".join(f'<a class="tab{on(url)}" href="{url}">{icon(i)}{e(text)}</a>' for url, i, text, _ in links)
@@ -713,34 +713,33 @@ def then_page(engine, token, query):
 
 def thanks_card(cfg, x, links):
     name = x["t"] + (f" ({x['y']})" if x["y"] else "")
-    style, state = (("have", t("in the library")) if links else
-                    ("gone", t("no longer in the library")) if x.get("seen") else ("", t("waiting")))
     other = radarr_link(cfg, x["tmdb"]) if cfg["radarr"]["url"] and x["tmdb"] else ""
     also = f'<p class="as">{e(x["o"])}</p>' if x.get("o") and norm(x["o"]) != norm(x["t"]) else ""
     return (f'<article class="card"><h2>{e(name)}</h2>{also}'
             f'<p class="note">{e(t("Added {when}", when=clock(x["at"], t("%d %b, %H:%M"))))}</p>'
-            f'<div class="act"><span class="state {style}">{e(state)}</span><span class="grow"></span>{buttons({"links": links})}{other}</div></article>')
+            f'<div class="act"><span class="state have">{e(t("in the library"))}</span><span class="grow"></span>{buttons({"links": links})}{other}</div></article>')
 
 
 def mine(engine, token):
-    """"Mine": what came to the library because of the app."""
+    """"Collected": the films that are in the library because of the app. Those still waited for, and those gone from
+    the library again, are not shown; the record keeps them."""
     cfg = config.load()
     held = engine.holdings(cfg, {x["tmdb"] for x in thanks.load()["films"] if x.get("tmdb")})
     data = thanks.arrived(held)
-    films = sorted(data["films"], key=lambda x: -x["at"])
-    intro = t("Films that Antenarr itself added to Radarr, when Radarr did not have them. Counted since {day}; "
-              "nothing earlier is guessed.", day=clock(data["since"], t("%d %b %Y")))
-    body = f'<h2 class="then">{e(t("Thanks to Antenarr"))}</h2><p class="hint">{e(intro)}</p>'
-    body += '<div class="tiles n2" style="--n:2">' + "".join(
-        f'<div class="tile"><i>{icon(i)}</i><div><b>{count}</b><span>{e(text)}</span></div></div>' for i, text, count in (
-            ("film", t("In the library"), sum(bool(x.get("seen")) for x in films)),
-            ("past", t("Waiting"), sum(not x.get("seen") for x in films)))) + "</div>"
+    films = sorted((x for x in data["films"] if x["tmdb"] in held), key=lambda x: -x["at"])
+    intro = t("Films that are in your library because of Antenarr: it added them to Radarr, which did not have them, and "
+              "they have been downloaded. Counted since {day}; nothing earlier is guessed.",
+              day=clock(data["since"], t("%d %b %Y")))
+    body = f'<p class="hint">{e(intro)}</p>'
+    body += (f'<div class="tiles n1" style="--n:1"><div class="tile"><i>{icon("film")}</i><div><b>{len(films)}</b>'
+             f'<span>{e(t("In the library"))}</span></div></div></div>')
     if films:
         body += section("radarr", "plus", t("Added through Radarr"), len(films), '<div class="picks">' + "".join(
-            thanks_card(cfg, x, held.get(x["tmdb"], {})) for x in films) + "</div>")
+            thanks_card(cfg, x, held[x["tmdb"]]) for x in films) + "</div>")
     else:
-        body += '<div class="sec">' + empty("heart", t("Nothing yet"), t('Add a film to Radarr in "Missing" and it shows here.')) + "</div>"
-    return page(engine, token, "/mine", t("Mine"), "heart", body)
+        body += '<div class="sec">' + empty("heart", t("Nothing yet"), t(
+            'Add a film to Radarr in "Missing". It shows here once it is in your library.')) + "</div>"
+    return page(engine, token, "/mine", t("Collected"), "heart", body)
 
 
 def not_found(engine, token):
@@ -1082,7 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(then_page(self.engine, token, query))
         if path == "/program":
             return self.reply(program.page(self.engine, token, query, gone))
-        if path == "/thanks":  # its address before "Mine"
+        if path == "/thanks":  # its old address
             return self.reply(location="/mine")
         if path == "/settings" or path.startswith("/settings/"):
             topic = path.removeprefix("/settings").removeprefix("/")

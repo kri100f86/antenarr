@@ -1,4 +1,4 @@
-"""The record behind "Thanks to Antenarr": the films that came to the library because of the app.
+"""The record behind "Collected": the films that came to the library because of the app.
 
 Kept from the day it was added and never trimmed, unlike the memory of Radarr's answers. A film counts only when
 Antenarr itself added it to Radarr, which did not have it, and it was not in a library already."""

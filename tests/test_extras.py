@@ -91,7 +91,8 @@ class ProgramTest(Base):
         self.assertIn("<title>Program · Antenarr</title>", self.ask("GET", "/program").text)
         r = self.ask("GET", "/thanks")
         self.assertEqual((r.status, r.getheader("Location")), (303, "/mine"))
-        self.assertIn("Dzięki Antenarr", self.main("/mine"))
+        self.assertIn("Zebrane</h1>", self.main("/mine"))
+        self.assertNotIn("Dzięki Antenarr", self.main("/mine"))
 
     def test_both_days_and_the_way_to_what_was_on(self):
         page = self.main()
