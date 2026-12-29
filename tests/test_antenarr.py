@@ -1015,7 +1015,8 @@ class EpgTest(Base):
                  entry("season on screen", "Film", number("onscreen", "S2 E3"), lang="en"),
                  entry("genre only, no director", "Drama", director=False), entry("genre only, no year", "Drama", date=""),
                  entry("genre only, English", "Drama", lang="en"), entry("about cinema", "Culture Cinéma", lang="fr"),
-                 entry("documentary", "Film documentaire", lang="fr")]
+                 entry("documentary", "Film documentaire", lang="fr"),
+                 entry("Infomercials", "Entertainment | Movie", lang="en"), entry("Teleshopping", "Spielfilm")]
         self.tv.data = f'<tv><channel id="K0"/>{"".join(films + other)}</tv>'.encode()
         epg.download(self.tv.url)
         self.assertEqual([(f["title"], f["year"]) for f in epg.films(["K0"])], [
@@ -3041,6 +3042,13 @@ class LanguageTest(Base):
         for kind in ("movie", "movies", "feature film", "drama movie", "film / thriller", "western"):
             self.assertTrue(epg.is_film(kind), kind)
         for kind in ("series", "drama series", "documentary film", "film, soap", "sitcom", "short film", "news"):
+            self.assertFalse(epg.is_film(kind), kind)
+
+    def test_guide_categories_of_other_countries(self):
+        for kind in ("komedie", "komedija", "filmy", "elokuvat", "filme | drama", "movies | action", "филм"):
+            self.assertTrue(epg.is_film(kind), kind)
+        for kind in ("erotiek | film", "filme | documentário", "filme, documentár", "filmy, seriál", "film magazín",
+                     "филм, сериал", "документален филм"):
             self.assertFalse(epg.is_film(kind), kind)
 
     def old_install(self):

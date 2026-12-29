@@ -14,21 +14,52 @@ def french(about, url="https://xmltvfr.fr/xmltv/xmltv.xz"):
     return Guide("XML TV Fr", url, about=about)
 
 
-SHARE = "https://epgshare01.online/epgshare01/epg_ripper_{}1.xml.gz"
+SHARE = "https://epgshare01.online/epgshare01/epg_ripper_{}.xml.gz"
+
+
+def share(file, past=1, directors=True):
+    """A guide of epgshare01. file: the country and the number in the name of its file."""
+    return Guide("epgshare01", SHARE.format(file), past=past, directors=directors)
+
+
 COUNTRIES = (  # code, name, guides
     ("PL", mark("Poland"), (Guide("EPG.ovh", "https://epg.ovh/plar.gz", logos=True, past=8),)),
-    ("US", mark("USA"), (Guide("i.mjh.nz", "https://i.mjh.nz/PlutoTV/us.xml.gz", past=0, directors=False,
-                               about=mark("Pluto TV channels only, about one day ahead")),)),
+    ("US", mark("USA"), (share("US2"),
+                         Guide("i.mjh.nz", "https://i.mjh.nz/PlutoTV/us.xml.gz", past=0, directors=False,
+                               about=mark("Pluto TV channels only, about one day ahead")))),
     ("GB", mark("United Kingdom"), (
         Guide("Freeview-EPG (dp247)", "https://raw.githubusercontent.com/dp247/Freeview-EPG/master/epg.xml",
               logos=True, past=0, directors=False, about=mark("free-to-air channels")),
-        Guide("epgshare01", SHARE.format("UK"), directors=False))),
+        share("UK1", directors=False))),
     ("FR", mark("France"), (french(mark("free channels"), "https://xmltvfr.fr/xmltv/xmltv_tnt.xml.gz"),
                             french(mark("all channels")))),
-    ("DE", mark("Germany"), (Guide("epgshare01", SHARE.format("DE"), past=0),)),
+    ("DE", mark("Germany"), (share("DE1", past=0),)),
     ("BE", mark("Belgium"), (french(mark("Belgian channels in French")),)),
     ("CH", mark("Switzerland"), (french(mark("Swiss channels in French")),)),
     ("CA", mark("Canada"), (french(mark("Canadian channels in French")),)),
+    ("AL", mark("Albania"), (share("AL1", past=0, directors=False),)),
+    ("AT", mark("Austria"), (share("AT1"),)),
+    ("BR", mark("Brazil"), (share("BR2", directors=False),)),
+    ("BG", mark("Bulgaria"), (share("BG1", directors=False),)),
+    ("CZ", mark("Czechia"), (share("CZ1", past=0),)),
+    ("DK", mark("Denmark"), (share("DK1", past=0),)),
+    ("FI", mark("Finland"), (share("FI1", past=0, directors=False),)),
+    ("HK", mark("Hong Kong"), (share("HK1", past=0),)),
+    ("IE", mark("Ireland"), (share("IE1", past=0),)),
+    ("IT", mark("Italy"), (share("IT1"),)),
+    ("KE", mark("Kenya"), (share("KE1", directors=False),)),
+    ("LU", mark("Luxembourg"), (share("LU1", directors=False),)),
+    ("MY", mark("Malaysia"), (share("MY1", directors=False),)),
+    ("NL", mark("Netherlands"), (share("NL1", past=0),)),
+    ("NZ", mark("New Zealand"), (Guide("i.mjh.nz", "https://i.mjh.nz/nz/epg.xml.gz", logos=True, past=0, directors=False),)),
+    ("NG", mark("Nigeria"), (share("NG1", directors=False),)),
+    ("RO", mark("Romania"), (share("RO1"),)),
+    ("RS", mark("Serbia"), (share("RS1", past=0, directors=False),)),
+    ("SK", mark("Slovakia"), (share("SK1", past=0),)),
+    ("ZA", mark("South Africa"), (share("ZA1", directors=False),)),
+    ("SE", mark("Sweden"), (share("SE1", past=0),)),
+    ("TR", mark("Turkey"), (share("TR3", directors=False),)),
+    ("UY", mark("Uruguay"), (share("UY1"),)),
 )
 URLS = frozenset(guide.url for _, _, guides in COUNTRIES for guide in guides)
 

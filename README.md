@@ -62,7 +62,7 @@ Antenarr needs only Python 3, no extra libraries. It talks to Plex and Jellyfin 
 
 ## Tested TV guides
 
-The ready guides in **Settings** are the ones below. Tried on 28 December 2026, each with every channel ticked, on a container with 512 MB of memory and made-up Plex and Jellyfin libraries (memory use stayed under 130 MB). These guides are third-party services with their own terms: Antenarr is not a party to them, so check the terms before you use a guide. Addresses and terms can change.
+The ready guides in **Settings** are the ones below. The first table was tried on 28 December 2026, each with every channel ticked, on a container with 512 MB of memory and made-up Plex and Jellyfin libraries (memory use stayed under 130 MB). These guides are third-party services with their own terms: Antenarr is not a party to them, so check the terms before you use a guide. Addresses and terms can change.
 
 | Country | Address | Films | Logos | Past days | Notes |
 |---|---|---|---|---|---|
@@ -73,13 +73,45 @@ The ready guides in **Settings** are the ones below. Tried on 28 December 2026, 
 | France, free channels | `https://xmltvfr.fr/xmltv/xmltv_tnt.xml.gz` | yes | no | 1 | |
 | France, all channels | `https://xmltvfr.fr/xmltv/xmltv.xz` | yes | no | 1 | |
 | Germany | `https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz` | yes | no | none | |
+| USA | `https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz` | yes | no | 1 | added on 29 December 2026 |
 | Belgium, Switzerland, Canada | `https://xmltvfr.fr/xmltv/xmltv.xz` | yes | no | 1 | their channels in French, in the same file as France, all channels |
 
-The guides from `epg.pw` (USA, United Kingdom, Germany) have no categories, so no film can be recognised in them.
+More countries, tried on 29 December 2026 the same way but without the memory limit (memory use stayed under 120 MB). All but New Zealand are files of [epgshare01](https://epgshare01.online), which says it gives them for legal use only: `https://epgshare01.online/epgshare01/epg_ripper_<file>.xml.gz`. None of them has logos.
+
+| Country | File | Past days | Year | Director |
+|---|---|---|---|---|
+| Albania | `AL1` | none | yes | no |
+| Austria | `AT1` | 1 | no | yes |
+| Brazil | `BR2` | 1 | no | no |
+| Bulgaria | `BG1` | 1 | no | no |
+| Czechia | `CZ1` | none | yes | yes |
+| Denmark | `DK1` | none | no | yes |
+| Finland | `FI1` | none | yes | no |
+| Hong Kong | `HK1` | none | most | most |
+| Ireland | `IE1` | none | yes | yes |
+| Italy | `IT1` | 1 | most | most |
+| Kenya | `KE1` | 1 | half | no |
+| Luxembourg | `LU1` | 1 | yes | no |
+| Malaysia | `MY1` | 1 | no | some |
+| Netherlands | `NL1` | none | yes | yes |
+| Nigeria | `NG1` | 1 | half | no |
+| Romania | `RO1` | 1 | yes | yes |
+| Serbia | `RS1` | none | few | no |
+| Slovakia | `SK1` | none | yes | most |
+| South Africa | `ZA1` | 1 | half | no |
+| Sweden | `SE1` | none | yes | yes |
+| Turkey | `TR3` | 1 | no | some |
+| Uruguay | `UY1` | 1 | yes | yes |
+
+New Zealand is `https://i.mjh.nz/nz/epg.xml.gz`: a small guide, with logos, no past days, the year but no director.
+
+Some of these guides translate the titles, and nothing here was tried against a real library of those countries.
+
+Not offered: the guides from `epg.pw` (USA, United Kingdom, Germany) have no categories, so no film can be recognised in them. Those of epgshare01 for Lithuania, the United Arab Emirates and India file series, documentaries or placeholders as films.
 
 What to expect from a guide:
 
-- **Categories are required.** A film is recognised by its category (in English, French, German or Polish). Entries with a season number are treated as series; a few series without one may still slip in.
+- **Categories are required.** A film is recognised by its category: the word for film or a film genre, in English, French, German, Polish and several other languages. Entries with a season number are treated as series; a few series without one may still slip in.
 - **Titles.** A film is found when the title in the guide equals its title or original title in your library; year and director are checked when the guide has them. Without a year, a title that several of your films share is skipped. A guide with translated titles can miss films that your library knows only under another title (Radarr helps: it recognises them by TMDB number).
 - **Past days.** With a guide by link, the rows for yesterday and earlier show only what the guide still lists.
 - **Time zone.** Times are shown in the time zone of the machine Antenarr runs on, and by default the TV day starts at 05:00 there. Set the time zone correctly (Docker uses UTC unless you say otherwise).

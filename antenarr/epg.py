@@ -7,18 +7,23 @@ from datetime import datetime, timezone
 from . import config, i18n, net
 
 # Guides name genres in their own language. Polish ones are matched by stem, English ones by whole word.
-FILM = ("film", "komedi", "dramat", "thriller", "western", "horror", "baśń", "cinéma", "cinema")
+# "film" is the word in many other languages too; Finnish and Bulgarian have their own.
+FILM = ("film", "komedi", "dramat", "thriller", "western", "horror", "baśń", "cinéma", "cinema", "elokuva", "филм")
 FILM_WORD = re.compile(r"\b(movies?|films?)\b")
-PLAIN = ("film", "film fabularny", "feature film", "movie", "movies", "cinéma", "cinema", "spielfilm")  # say nothing about the genre
+PLAIN = ("film", "film fabularny", "feature film", "movie", "movies", "cinéma", "cinema", "spielfilm", "spielfilme",
+         "filme", "filmy", "elokuvat", "филм")  # say nothing about the genre
 NOT_FILM = ("dokument", "erotycz", "magazyn", "krótkometraż", "serial",
             "serie", "série", "documentaire", "erotik", "érotique", "porn", "kurzfilm", "court métrage", "court-métrage",
-            "culture cinéma")
+            "culture cinéma",
+            "erotiek", "documentar", "documentár", "seriál", "magazín", "сериал", "документ")
+# what some guides file under films
+NOT_TITLE = ("infomercials", "teleshopping")
 NOT_FILM_WORD = re.compile(r"\b(series|mini-?series|episode|soap|sitcom|documentary|documentaries|adults?|erotic\w*|sex|magazine|short)\b")
 # German and French guides often give only the genre, the same for a film and an episode of a series
 BARE = ("drama", "komödie", "abenteuer", "action", "krimi", "romanze", "fantasy", "science-fiction", "sci-fi",
         "drame", "comédie", "policier", "aventure", "romance", "fantastique", "suspense")
 SEASON = re.compile(r"\bS\d+\W*E\d+", re.I)
-FORMAT = 5  # the data in films.json changed: read the guide again
+FORMAT = 6  # the data in films.json changed: read the guide again
 # the largest real guides tried are about 150 MB of XML and 10 kB for one programme
 MAX_BYTES = 300 * 1024 * 1024  # of the file as downloaded
 MAX_UNPACKED = 1024 * 1024 * 1024  # of the XML in it
@@ -336,6 +341,8 @@ def _parse(selected):
         if stop - start < 3600:
             continue
         title = (el.findtext("title") or "").strip()
+        if title.lower() in NOT_TITLE:
+            continue
         named = re.search(r"\s*\(((?:19|20)\d\d)\)$", title)  # some guides put the year in the title
         if named:
             title = title[:named.start()]
