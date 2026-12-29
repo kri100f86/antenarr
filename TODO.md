@@ -19,3 +19,4 @@ Adding films works with a real Radarr. Rough edges:
 - [ ] **Channel logos from another site.** They are used only when on the same site as the guide, so most guides show none.
 - [ ] **Series listed as films.** Some guides give series episodes a film category without a season number; a few can slip into the rows.
 - [ ] **Tvheadend as a source.** Its TV guide as a choice in Settings, like the receiver, Plex and Jellyfin, with its sign-in. For now it can only be given as your own link (see [Works with](README.md#works-with)). For later, when someone asks for it.
+- [ ] **Match ticked channels by name with a guide by link.** When you switch to a guide by link, your ticked channels are compared by their identifier only. A guide with other identifiers loses them even when the channel names are the same, and they have to be ticked again.
