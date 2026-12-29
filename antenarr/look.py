@@ -56,6 +56,7 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
 
 /* Counters */
 .tiles{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:14px}
+.hint+.tiles{margin-top:16px}
 .tile{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:15px 16px;color:var(--ink)}
 .tiles.n6 .tile{padding:15px 12px;gap:10px}
 .tile:hover{border-color:#2f4348}
@@ -140,6 +141,7 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
 .as{color:var(--muted);overflow-wrap:anywhere}
 .state{--c:var(--rad);display:inline-flex;align-items:center;gap:7px;font-weight:600}
 .act form{display:contents}
+.state.have{--c:var(--ok)}.state.gone{--c:var(--muted)}
 .state::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--c)}
 .picks{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-top:18px}
 .picks .card p:not(.note){font-size:14px}
@@ -224,7 +226,7 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
   .side{position:static;width:auto;flex-direction:row;align-items:center;border-right:0;border-bottom:1px solid var(--line);padding:11px 14px}
   .side .brand{padding:0;font-size:17px}.side .brand img{width:30px;height:30px}
   .side nav,.side .foot{display:none}
-  .tabs{display:grid;grid-template-columns:repeat(3,1fr);position:fixed;left:0;right:0;bottom:0;background:var(--side);border-top:1px solid var(--line);z-index:10;padding:4px 6px calc(4px + env(safe-area-inset-bottom))}
+  .tabs{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;left:0;right:0;bottom:0;background:var(--side);border-top:1px solid var(--line);z-index:10;padding:4px 6px calc(4px + env(safe-area-inset-bottom))}
   .tabs a{display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 2px;border-radius:9px;font-size:11.5px;font-weight:600;color:var(--muted)}
   .tabs a svg{width:21px;height:21px}
   .tabs a.on{color:var(--a);background:var(--a-soft)}
@@ -269,6 +271,7 @@ SPRITE = """<svg class="sprite" aria-hidden="true">
 <symbol id="i-past" viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5"/><path d="M3.5 3.5v5h5M12 7.5V12l3 2"/></symbol>
 <symbol id="i-older" viewBox="0 0 24 24"><path d="M11 6l-7 6 7 6zM20 6l-7 6 7 6z"/></symbol>
 <symbol id="i-miss" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7.5"/><path d="M20.5 20.5l-4-4M8 11h6"/></symbol>
+<symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.5C6.500 16 3.500 12.800 3.500 9.400a4.300 4.300 0 0 1 8.500-1 4.300 4.300 0 0 1 8.500 1c0 3.400-3 6.600-8.500 10.100z"/></symbol>
 <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></symbol>
 <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-3.5M4 4v4h4M4 13a8 8 0 0 0 14.5 3.5M20 20v-4h-4"/></symbol>
 <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9"/></symbol>

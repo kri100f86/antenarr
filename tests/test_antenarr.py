@@ -12,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from antenarr import __main__, art, config, details, directors, epg, guides, i18n, logos, migrate, net, radarr, receiver  # noqa: E402
+from antenarr import thanks  # noqa: E402
 from antenarr import servers, web  # noqa: E402
 from antenarr.engine import Engine, windows  # noqa: E402
 
@@ -1471,6 +1472,78 @@ class RadarrTest(Base):
         self.assertIn("w Radarr, czeka", page)
         self.assertNotIn("Dodaj do Radarr", page)
         self.assertIn("w Radarr, czeka", self.restarted())
+
+    def test_thanks_counts_what_it_added(self):
+        self.on(link="http://radarr.dom")
+        self.engine.run()
+        self.login()
+        self.assertIn('href="/thanks"', self.ask("GET", "/").text)
+        page = self.card("/thanks")
+        self.assertIn("Jeszcze nic", page)
+        since = json.loads(read("thanks.json"))["since"]
+        self.add(77)
+        self.add(77)  # a second click: still one
+        data = json.loads(read("thanks.json"))
+        self.assertEqual(data["since"], since)
+        self.assertEqual([(x["via"], x["tmdb"], x["t"], x["o"], x["y"]) for x in data["films"]],
+                         [("radarr", 77, "Nieobecny", "The Absent", 2010)])
+        page = self.card("/thanks")
+        for text in ("Dodane przez Radarr", "Nieobecny (2010)", "The Absent", "Dodane ", ">czeka<",
+                     'href="http://radarr.dom/movie/77"'):
+            self.assertIn(text, page)
+        self.assertIn("<b>0</b><span>W bibliotece</span>", page)
+        self.assertIn("<b>1</b><span>Czeka</span>", page)
+        # it arrives: noted by the hourly refresh, with a button to every server that has it
+        self.plex.films.append({"ratingKey": "14", "title": "The Absent", "year": 2010, "Guid": [{"id": "tmdb://77"}]})
+        self.jelly.films.append({"Id": "bb2", "Name": "The Absent", "ProductionYear": 2010, "ProviderIds": {"Tmdb": "77"}})
+        self.engine.reload = True
+        self.engine.run()
+        self.assertTrue(json.loads(read("thanks.json"))["films"][0]["seen"])
+        page = self.card("/thanks")
+        self.assertIn(">jest w bibliotece<", page)
+        self.assertIn("<b>1</b><span>W bibliotece</span>", page)
+        self.assertIn('class="btn sm srvb', page)
+        self.assertIn("bb2", page)
+        # removed again: still counted, and said so
+        self.plex.films.pop(), self.jelly.films.pop()
+        self.engine.reload = True
+        self.engine.run()
+        page = self.card("/thanks")
+        self.assertIn("już nie ma w bibliotece", page)
+        self.assertIn("<b>1</b><span>W bibliotece</span>", page)
+
+    def test_thanks_outlives_the_memory_of_radarr(self):
+        self.on()
+        self.engine.run()
+        self.login()
+        self.add(77)
+        self.tv.data = b'<tv><channel id="K0"/></tv>'  # no longer on TV: its answer is forgotten
+        for entry in self.engine.radarr.data["films"].values():
+            entry["at"] -= 100 * radarr.DAY
+            entry["seen"] = entry["at"]
+        self.engine.reload = True
+        self.engine.run()
+        self.assertEqual([x["tmdb"] for x in json.loads(read("thanks.json"))["films"]], [77])
+        self.assertIn("Nieobecny (2010)", self.card("/thanks"))
+
+    def test_thanks_leaves_out_what_radarr_or_the_library_had(self):
+        self.on()
+        self.engine.run()
+        self.login()
+        self.radarr.movies[77] = dict(movie(77, "The Absent", 2010), id=1, hasFile=False)  # added elsewhere meanwhile
+        self.add(77)
+        self.assertEqual(self.radarr.added, [])
+        self.assertIn("Jeszcze nic", self.card("/thanks"))
+        # in the library already, under a name the guide does not give: added, but it did not arrive thanks to the app
+        self.radarr.movies.clear()
+        self.plex.films.append({"ratingKey": "14", "title": "Zupełnie inaczej", "year": 2010, "Guid": [{"id": "tmdb://77"}]})
+        self.engine.reload = True
+        self.engine.run()
+        self.engine.radarr.mark(77, "")
+        cfg = config.load()
+        self.assertEqual(list(self.engine.holdings(cfg, {77, 78})), [77])
+        thanks.added({"tmdb": 77, "t": "The Absent", "y": 2010}, "Nieobecny", bool(self.engine.holdings(cfg, {77})))
+        self.assertIn("Jeszcze nic", self.card("/thanks"))
 
     def test_search_at_once(self):
         self.on(search=True, profile=6, folder="/filmy/dzieci")

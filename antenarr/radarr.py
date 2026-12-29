@@ -369,7 +369,8 @@ class Memory:
                     m["info"] = new
 
     def add(self, cfg, f, tmdb):
-        """Adds the film chosen in the panel. Only one of this film's candidates, and only when it is not in Radarr."""
+        """Adds the film chosen in the panel. Only one of this film's candidates, and only when it is not in Radarr.
+        Returns the film when it was added now, None when Radarr had it."""
         s, entry = cfg["radarr"], self.entry(cfg, f)
         item = next((m for m in entry["items"] if m["tmdb"] == tmdb), None) if entry else None
         if not ready(cfg) or not item:
@@ -385,3 +386,4 @@ class Memory:
             with self.lock:  # the choice stays: by it the film is recognised once it is in the library
                 self.data["films"].get(film_key(f), {})["pick"] = tmdb
         self.save()
+        return None if movie else item

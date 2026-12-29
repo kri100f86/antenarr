@@ -4,7 +4,7 @@ import urllib.error, urllib.parse, zlib
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config, details, epg, guides, i18n, logos, radarr, receiver
+from . import config, details, epg, guides, i18n, logos, radarr, receiver, thanks
 from .i18n import mark, t
 from .look import CSS, JS, SPRITE
 from .match import norm
@@ -208,7 +208,7 @@ def connections(cfg, engine):
 def page(engine, token, path, title, name, body, top="", head=""):
     count = len(engine.status.get("missing", []))
     links = [("/", "tv", t("On now"), ""), ("/missing", "miss", t("Missing"), f'<span class="count">{count}</span>' if count else ""),
-             ("/settings", "gear", t("Settings"), "")]
+             ("/thanks", "heart", t("Thanks to Antenarr"), ""), ("/settings", "gear", t("Settings"), "")]
     on = lambda url: ' on" aria-current="page' if url == path else ""
     side = "".join(f'<a class="nav{on(url)}" href="{url}">{icon(i)}{e(text)}{extra}</a>' for url, i, text, extra in links)
     tabs = "".join(f'<a class="tab{on(url)}" href="{url}">{icon(i)}{e(text)}</a>' for url, i, text, _ in links)
@@ -388,15 +388,19 @@ def add_button(token, f, m, label, sort=""):
             f'<button class="btn sm rad">{icon("plus")}{e(label)}</button></form>')
 
 
+def radarr_link(cfg, tmdb):
+    """To the film's page in Radarr, which names it by the TMDB number. The user's browser opens it, so there may be
+    another address for links."""
+    url = f'{cfg["radarr"]["link"] or cfg["radarr"]["url"]}/movie/{int(tmdb)}'
+    return f'<a class="btn sm rad" href="{e(url)}" target="_blank" rel="noopener noreferrer">{e(t("Show in Radarr"))}</a>'
+
+
 def movie_state(cfg, m):
     """For a film that is in Radarr: its state and a link to its page there, "" for other films."""
     text = {"waiting": t("in Radarr, waiting"), "file": t("in Radarr, the file is there")}.get(m["state"])
     if not text:
         return ""
-    # the user's browser opens it, so there may be another address for links. Radarr names a film's page by the TMDB number
-    url = f'{cfg["radarr"]["link"] or cfg["radarr"]["url"]}/movie/{int(m["tmdb"])}'
-    return (f'<span class="state">{e(text)}</span>'
-            f'<a class="btn sm rad" href="{e(url)}" target="_blank" rel="noopener noreferrer">{e(t("Show in Radarr"))}</a>')
+    return f'<span class="state">{e(text)}</span>{radarr_link(cfg, m["tmdb"])}'
 
 
 def radarr_action(engine, cfg, token, f, sort="", named=True):
@@ -535,6 +539,38 @@ def missing(engine, token, problems=(), sort=""):
             empty("miss", t("Nothing is missing"), t("You have all the films {since} and the upcoming ones.", since=since)) if checked else
             empty("alert", t("Not checked yet"), t('The list appears after a successful update. Details are in "On now".')))) + "</div>"
     return page(engine, token, "/missing", t("Missing"), "miss", body)
+
+
+def thanks_card(cfg, x, links):
+    name = x["t"] + (f" ({x['y']})" if x["y"] else "")
+    style, state = (("have", t("in the library")) if links else
+                    ("gone", t("no longer in the library")) if x.get("seen") else ("", t("waiting")))
+    other = radarr_link(cfg, x["tmdb"]) if cfg["radarr"]["url"] and x["tmdb"] else ""
+    also = f'<p class="as">{e(x["o"])}</p>' if x.get("o") and norm(x["o"]) != norm(x["t"]) else ""
+    return (f'<article class="card"><h2>{e(name)}</h2>{also}'
+            f'<p class="note">{e(t("Added {when}", when=clock(x["at"], t("%d %b, %H:%M"))))}</p>'
+            f'<div class="act"><span class="state {style}">{e(state)}</span><span class="grow"></span>{buttons({"links": links})}{other}</div></article>')
+
+
+def thanks_list(engine, token):
+    """What came to the library because of the app."""
+    cfg = config.load()
+    held = engine.holdings(cfg, {x["tmdb"] for x in thanks.load()["films"] if x.get("tmdb")})
+    data = thanks.arrived(held)
+    films = sorted(data["films"], key=lambda x: -x["at"])
+    intro = t("Films that Antenarr itself added to Radarr, when Radarr did not have them. Counted since {day}; "
+              "nothing earlier is guessed.", day=clock(data["since"], t("%d %b %Y")))
+    body = f'<p class="hint">{e(intro)}</p>'
+    body += '<div class="tiles n2" style="--n:2">' + "".join(
+        f'<div class="tile"><i>{icon(i)}</i><div><b>{count}</b><span>{e(text)}</span></div></div>' for i, text, count in (
+            ("film", t("In the library"), sum(bool(x.get("seen")) for x in films)),
+            ("past", t("Waiting"), sum(not x.get("seen") for x in films)))) + "</div>"
+    if films:
+        body += section("radarr", "plus", t("Added through Radarr"), len(films), '<div class="picks">' + "".join(
+            thanks_card(cfg, x, held.get(x["tmdb"], {})) for x in films) + "</div>")
+    else:
+        body += '<div class="sec">' + empty("heart", t("Nothing yet"), t('Add a film to Radarr in "Missing" and it shows here.')) + "</div>"
+    return page(engine, token, "/thanks", t("Thanks to Antenarr"), "heart", body)
 
 
 def not_found(engine, token):
@@ -1038,7 +1074,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/missing":
             sort = by_rating(urllib.parse.parse_qs(query).get("order", [""])[0])
             return self.reply(missing(self.engine, token, sort=sort))
-        views = {"/": overview, "/settings": settings}
+        views = {"/": overview, "/settings": settings, "/thanks": thanks_list}
         if path not in views:
             return self.reply(not_found(self.engine, token), 404)
         self.reply(views[path](self.engine, token))
@@ -1058,10 +1094,15 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not f or not re.fullmatch(r"[0-9]{1,9}", tmdb):
                 raise RuntimeError(t("this film is no longer on the list, refresh the page"))
-            self.engine.radarr.add(cfg, f, int(tmdb))
+            added = self.engine.radarr.add(cfg, f, int(tmdb))
         except Exception as ex:
             log.warning("Radarr: %s", reason(ex))
             return self.problem(token, sort, t("Not added to Radarr: {error}", error=reason(ex)))
+        if added:  # Radarr did not have it
+            try:
+                thanks.added(added, f["title"], bool(self.engine.holdings(cfg, {added["tmdb"]})))
+            except Exception as ex:
+                log.warning("thanks: %s", reason(ex))
         self.reply(location=missing_url(sort, f))
 
     def problem(self, token, sort, text):

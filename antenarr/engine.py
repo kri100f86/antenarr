@@ -2,7 +2,7 @@
 import logging, re, threading, time, traceback
 from datetime import datetime, timedelta
 
-from . import art, config, epg, i18n, logos, radarr, receiver
+from . import art, config, epg, i18n, logos, radarr, receiver, thanks
 from .match import matcher
 from .servers import KINDS, Gone, reason, scrub
 
@@ -61,6 +61,7 @@ class Engine:
         self.reload = False
         self.status = config.load_json("status.json", {})
         self.radarr = radarr.Memory()
+        self.finding = threading.Lock()  # one big library in memory at a time
         self.airing, self.owned = set(), set()  # films in the guide and TMDB numbers in the libraries, from the last pass
 
     def refresh(self):
@@ -90,6 +91,21 @@ class Engine:
             config.save_json(f"library-{kind}-{lib}.json", cache)
         return cache["films"]
 
+    def holdings(self, cfg, numbers):
+        """{TMDB number: {server: link}}: which of these films are in the chosen libraries, from the stored film lists."""
+        out = {}
+        if numbers:
+            with self.finding:
+                for kind in KINDS:
+                    s = cfg[kind]
+                    for lib in s["libraries"] if s["on"] else []:
+                        cache = config.load_json(f"library-{kind}-{lib}.json", {})
+                        if cache.get("url") == s["url"].rstrip("/") and cache.get("format") == FORMAT:
+                            for m in cache["films"]:
+                                if m.get("tmdb") in numbers:
+                                    out.setdefault(m["tmdb"], {}).setdefault(kind, cache["link"].replace(ITEM, str(m["id"])))
+        return out
+
     def run(self, dry=False):
         force = self.reload
         status = self._run(dry)
@@ -100,6 +116,10 @@ class Engine:
                     status = self._run()
             except Exception as e:
                 log.warning("Radarr: %s", reason(e))
+            try:
+                thanks.arrived(self.holdings(config.load(), thanks.waiting()))
+            except Exception as e:
+                log.warning("thanks: %s", reason(e))
         return status
 
     def _run(self, dry=False):
