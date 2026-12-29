@@ -8,6 +8,11 @@ Adding films works with a real Radarr. Rough edges:
 
 - [ ] **More certain matches.** In one real run on Polish TV titles, 171 of 210 missing films had a certain match, 15 only possible ones (you pick) and 24 none. Directors of films outside your library come from Radarr's metadata server, which is internal to Radarr; TMDB with your own key would be the documented source.
 - [ ] **Try other Radarr versions.** Only 6.4 has been tried.
+- [ ] **A Radarr list from the TV guide.** Antenarr offers a list of films from the guide, which Radarr reads as a "Custom Lists" import list (JSON `[{"id": <TMDB number>}]`, read at most every 12 hours; automatic adding is switched on in Radarr). It looks doable from Radarr's source code; not tried live.
+  - Choose the channels whose films go on the list. Optional: a minimum rating, the earliest year and a limit on the number of films.
+  - Only certain matches (title, year, director). No series, no films hidden with "Not interested" (in the trial version so far), none already in the library.
+  - The list address has its own secret key, because the panel is behind a password.
+  - A film stays on the list longer than its broadcast. Warn not to switch on "Clean Library Level" in Radarr for this: it can unmonitor or delete films.
 
 ## Web panel
 
