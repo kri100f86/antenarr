@@ -34,6 +34,18 @@ def waiting():
         return {x["tmdb"] for x in load()["films"] if x.get("tmdb") and not x.get("seen")}
 
 
+def checked(found):
+    """found: {TMDB number: whether Radarr has a file of the film now}. Noted for when Radarr does not answer."""
+    with LOCK:
+        data, changed = load(), False
+        for x in data["films"]:
+            if x.get("tmdb") in found and x.get("file") != found[x["tmdb"]]:
+                x["file"], changed = found[x["tmdb"]], True
+        if changed:
+            config.save_json(FILE, data)
+        return data
+
+
 def arrived(held):
     """Notes which films have reached the library by now and returns the record. held: {TMDB number: links}."""
     with LOCK:

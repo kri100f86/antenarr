@@ -720,22 +720,38 @@ def thanks_card(cfg, x, links):
             f'<div class="act"><span class="state have">{e(t("in the library"))}</span><span class="grow"></span>{buttons({"links": links})}{other}</div></article>')
 
 
+def with_file(cfg, data, numbers, held):
+    """(record, test of a noted film: is its file there, warning). Radarr tells, asked film by film as its whole list
+    takes seconds to read; without a connected Radarr, the libraries do."""
+    if not radarr.ready(cfg):
+        return data, lambda x: x.get("tmdb") in held, ""
+    found, problem, server = {}, "", radarr.Radarr(cfg["radarr"], timeout=8)
+    try:
+        for number in numbers:
+            found[number] = radarr.state(server.find(number)) == "file"
+    except Exception as ex:
+        log.warning("Radarr: %s", reason(ex))
+        problem = t("Radarr does not answer: the list is from the last check.")
+    return thanks.checked(found), lambda x: x.get("file"), problem
+
+
 def mine(engine, token):
-    """"Collected": the films that are in the library because of the app. Those still waited for, and those gone from
-    the library again, are not shown; the record keeps them."""
+    """"Collected": the films the app added to Radarr that have their file now. Those still waited for, and those whose
+    file is gone again, are not shown; the record keeps them."""
     cfg = config.load()
-    held = engine.holdings(cfg, {x["tmdb"] for x in thanks.load()["films"] if x.get("tmdb")})
-    data = thanks.arrived(held)
-    films = sorted((x for x in data["films"] if x["tmdb"] in held), key=lambda x: -x["at"])
+    numbers = {x["tmdb"] for x in thanks.load()["films"] if x.get("tmdb")}
+    held = engine.holdings(cfg, numbers)
+    data, there, problem = with_file(cfg, thanks.arrived(held), numbers, held)
+    films = sorted((x for x in data["films"] if there(x)), key=lambda x: -x["at"])
     intro = t("Films that are in your library because of Antenarr: it added them to Radarr, which did not have them, and "
               "they have been downloaded. Counted since {day}; nothing earlier is guessed.",
               day=clock(data["since"], t("%d %b %Y")))
-    body = f'<p class="hint">{e(intro)}</p>'
+    body = errors([problem] if problem else []) + f'<p class="hint">{e(intro)}</p>'
     body += (f'<div class="tiles n1" style="--n:1"><div class="tile"><i>{icon("film")}</i><div><b>{len(films)}</b>'
              f'<span>{e(t("In the library"))}</span></div></div></div>')
     if films:
         body += section("radarr", "plus", t("Added through Radarr"), len(films), '<div class="picks">' + "".join(
-            thanks_card(cfg, x, held[x["tmdb"]]) for x in films) + "</div>")
+            thanks_card(cfg, x, held.get(x["tmdb"], {})) for x in films) + "</div>")
     else:
         body += '<div class="sec">' + empty("heart", t("Nothing yet"), t(
             'Add a film to Radarr in "Missing". It shows here once it is in your library.')) + "</div>"

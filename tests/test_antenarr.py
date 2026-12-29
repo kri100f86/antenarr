@@ -1648,12 +1648,14 @@ class RadarrTest(Base):
         for text in ("<h1>", "Zebrane</h1>", "<b>0</b><span>W bibliotece</span>", "Jeszcze nic"):
             self.assertIn(text, page)
         self.assertNotIn("Nieobecny", page)  # still waited for: not shown
-        # it arrives: noted by the hourly refresh, with a button to every server that has it
+        # it arrives in the libraries, but Radarr has no file of it: not shown
         self.plex.films.append({"ratingKey": "14", "title": "The Absent", "year": 2010, "Guid": [{"id": "tmdb://77"}]})
         self.jelly.films.append({"Id": "bb2", "Name": "The Absent", "ProductionYear": 2010, "ProviderIds": {"Tmdb": "77"}})
         self.engine.reload = True
         self.engine.run()
-        self.assertTrue(json.loads(read("thanks.json"))["films"][0]["seen"])
+        self.assertTrue(json.loads(read("thanks.json"))["films"][0]["seen"])  # noted by the hourly refresh
+        self.assertNotIn("Nieobecny", self.card("/mine"))
+        self.radarr.movies[77]["hasFile"] = True  # downloaded: with a button to every server that has it
         page = self.card("/mine")
         for text in ("Dodane przez Radarr", "Nieobecny (2010)", "The Absent", "Dodane ", 'href="http://radarr.dom/movie/77"'):
             self.assertIn(text, page)
@@ -1661,10 +1663,24 @@ class RadarrTest(Base):
         self.assertIn("<b>1</b><span>W bibliotece</span>", page)
         self.assertIn('class="btn sm srvb', page)
         self.assertIn("bb2", page)
-        # removed again: gone from the page, the record stays
+        # not in the libraries yet: the file in Radarr is enough
         self.plex.films.pop(), self.jelly.films.pop()
         self.engine.reload = True
         self.engine.run()
+        page = self.card("/mine")
+        self.assertIn("Nieobecny (2010)", page)
+        self.assertNotIn('class="btn sm srvb', page)
+        # Radarr silent: the list of the last check, and it says so
+        cfg = config.load()
+        url, cfg["radarr"]["url"] = cfg["radarr"]["url"], "http://127.0.0.1:1"
+        config.save(cfg)
+        page = self.card("/mine")
+        for text in ("Radarr nie odpowiada: lista z ostatniego sprawdzenia.", "Nieobecny (2010)"):
+            self.assertIn(text, page)
+        # removed again: gone from the page, the record stays
+        cfg["radarr"]["url"] = url
+        config.save(cfg)
+        self.radarr.movies[77]["hasFile"] = False
         page = self.card("/mine")
         self.assertNotIn("Nieobecny", page)
         self.assertIn("<b>0</b><span>W bibliotece</span>", page)
@@ -1682,6 +1698,11 @@ class RadarrTest(Base):
         self.engine.reload = True
         self.engine.run()
         self.assertEqual([x["tmdb"] for x in json.loads(read("thanks.json"))["films"]], [77])
+        self.radarr.movies[77]["hasFile"] = True
+        self.assertIn("Nieobecny (2010)", self.card("/mine"))
+        # without a connected Radarr the libraries tell
+        self.on(on=False)
+        self.assertNotIn("Nieobecny", self.card("/mine"))
         self.plex.films.append({"ratingKey": "14", "title": "The Absent", "year": 2010, "Guid": [{"id": "tmdb://77"}]})
         self.engine.reload = True
         self.engine.run()

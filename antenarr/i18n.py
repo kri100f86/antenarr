@@ -215,6 +215,7 @@ PL = {
     'Films that are in your library because of Antenarr: it added them to Radarr, which did not have them, and they have been downloaded. Counted since {day}; nothing earlier is guessed.': 'Filmy, które są w bibliotece dzięki Antenarr: sam dodał je do Radarr, gdy Radarr ich nie miał, i zostały pobrane. Liczone od {day}, wcześniejszej historii nie zgadujemy.',
     '%d %b %Y': '%d.%m.%Y',
     'In the library': 'W bibliotece',
+    'Radarr does not answer: the list is from the last check.': 'Radarr nie odpowiada: lista z ostatniego sprawdzenia.',
     'Added through Radarr': 'Dodane przez Radarr',
     'Added {when}': 'Dodane {when}',
     'in the library': 'jest w bibliotece',
