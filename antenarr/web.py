@@ -4,7 +4,7 @@ import urllib.error, urllib.parse, zlib
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config, details, epg, guides, i18n, logos, radarr, receiver, thanks, tvguide, unwanted, wizard
+from . import config, details, epg, guides, i18n, logos, prefs, program, radarr, receiver, thanks, tvguide, unwanted, wizard
 from .i18n import mark, t
 from .look import CSS, JS, SPRITE
 from .match import channel_key, norm, same_film, title_key
@@ -143,7 +143,7 @@ def hidden(name, value):
 
 def errors(items, lacking=None):
     """lacking: the message about ticked channels the guide has no more; it links to where they are unticked."""
-    link = f' <a href="/settings#lacking">{e(t("Untick the missing ones"))}</a>'
+    link = f' <a href="/settings/tv#lacking">{e(t("Untick the missing ones"))}</a>'
     return "".join(f'<div class="err" role="alert">{icon("alert")}<span>{e(x)}{link if x == lacking else ""}</span></div>'
                    for x in items)
 
@@ -211,13 +211,16 @@ def connections(cfg, engine):
 
 def page(engine, token, path, title, name, body, top="", head=""):
     count = len(unwanted.visible(engine.status.get("missing", [])))
-    links = [("/", "tv", t("On now"), ""), ("/missing", "miss", t("Missing"), f'<span class="count">{count}</span>' if count else ""),
-             ("/thanks", "heart", t("Thanks to Antenarr"), ""), ("/settings", "gear", t("Settings"), "")]
+    links = [("/", "tv", t("Now"), ""), ("/program", "cal", t("Guide"), ""),
+             ("/missing", "miss", t("Missing"), f'<span class="count">{count}</span>' if count else ""), ("/mine", "heart", t("Mine"), "")]
     on = lambda url: ' on" aria-current="page' if url == path else ""
     side = "".join(f'<a class="nav{on(url)}" href="{url}">{icon(i)}{e(text)}{extra}</a>' for url, i, text, extra in links)
     tabs = "".join(f'<a class="tab{on(url)}" href="{url}">{icon(i)}{e(text)}</a>' for url, i, text, _ in links)
+    # the gear stands apart: the top right corner of a phone
+    gear = (f'<a class="gear{on("/settings")}" href="/settings" aria-label="{e(t("Settings"))}" title="{e(t("Settings"))}">'
+            f'{icon("gear")}</a>')
     return document(f"{title} · {NAME}", (
-        f'<aside class="side"><a class="brand" href="/">{brand()}</a><nav>{side}</nav>'
+        f'<aside class="side"><div class="head"><a class="brand" href="/">{brand()}</a>{gear}</div><nav>{side}</nav>'
         f'<div class="foot">{connections(config.load(), engine)}<form method="post" action="/logout">{hidden("token", token)}'
         f'<button class="btn logout">{icon("out")}{e(t("Log out"))}</button></form></div></aside><main class="main"><div class="top">'
         f'<h1>{icon(name)}{e(title)}</h1><span class="grow"></span>{top}</div>{body}{footer()}</main><nav class="tabs">{tabs}</nav>'), head)
@@ -315,38 +318,38 @@ def repeat(repeats, f):
     return f'<div class="rep">{e(t("Repeat:"))} {when(later[0])}{more}</div>'
 
 
-def hide_button(token, f, place, sort=""):
-    """place: the page to come back to, "home" or "missing"."""
+def hide_button(token, f, place, sort="", q=""):
+    """place: the page to come back to, "home", "missing" or "program" (q: its search)."""
     return (f'<form class="hide" method="post" action="/hide">{hidden("token", token)}{hidden("film", radarr.film_key(f))}'
-            f'{hidden("from", place)}{back(sort)}<button class="quiet">{icon("hide")}{e(t("Not interested"))}</button></form>')
+            f'{hidden("from", place)}{back(sort, q)}<button class="quiet">{icon("hide")}{e(t("Not interested"))}</button></form>')
 
 
-def after_url(place, sort="", key=""):
+def after_url(place, sort="", key="", q=""):
     """Where a form of the hidden films leads. key: the film just hidden, to offer the way back."""
     if place == "settings":
-        return "/settings#unwanted"
-    url = missing_url(sort) if place == "missing" else "/"
+        return "/settings/view#unwanted"
+    url = missing_url(sort) if place == "missing" else program_url(q) if place == "program" else "/"
     return url + ("&" if "?" in url else "?") + urllib.parse.urlencode({"hidden": key}) if key else url
 
 
-def unhide_button(token, key, place, sort, label):
-    return (f'<form method="post" action="/unhide">{hidden("token", token)}{hidden("film", key)}{hidden("from", place)}{back(sort)}'
+def unhide_button(token, key, place, sort, label, q=""):
+    return (f'<form method="post" action="/unhide">{hidden("token", token)}{hidden("film", key)}{hidden("from", place)}{back(sort, q)}'
             f'<button class="btn sm">{e(label)}</button></form>')
 
 
-def toast(token, key, place, sort=""):
+def toast(token, key, place, sort="", q=""):
     """After "Not interested": what was hidden, with the way back."""
     x = next((x for x in unwanted.films() if x["key"] == key), None)
     if not x:
         return ""
     return (f'<div class="toast" role="status"><span>{e(t("Hidden: {title}", title=x["title"]))}</span>'
-            f'{unhide_button(token, key, place, sort, t("Undo"))}'
-            f'<a class="x" href="{after_url(place, sort)}" aria-label="{e(t("Close"))}">×</a></div>')
+            f'{unhide_button(token, key, place, sort, t("Undo"), q)}'
+            f'<a class="x" href="{after_url(place, sort, q=q)}" aria-label="{e(t("Close"))}">×</a></div>')
 
 
 def only_hidden():
     return empty("hide", t("Only hidden films here"), t("You chose not to see them. The list is in Settings."),
-                 f'<a class="btn" href="/settings#unwanted">{e(t("Show the hidden films"))}</a>')
+                 f'<a class="btn" href="/settings/view#unwanted">{e(t("Show the hidden films"))}</a>')
 
 
 def logo(f, pictures, extra=""):
@@ -405,7 +408,7 @@ def unready(cfg):
     """What still has to be set up before films appear."""
     ready = [cfg[kind] for kind in KINDS if cfg[kind]["on"] and cfg[kind]["url"] and cfg[kind]["key"]]
     link = (f'<div class="wiznav"><a class="btn primary" href="/setup">{e(t("Set up step by step"))}</a>'
-            f'<a class="btn" href="/settings">{e(t("Go to Settings"))}</a></div>')
+            f'<a class="btn" href="/settings/connections">{e(t("Go to Settings"))}</a></div>')
     if not ready:
         return empty("server", t("No server connected"), t("Connect Plex or Jellyfin to see films from your library."), link)
     if not any(s["libraries"] for s in ready):
@@ -428,9 +431,8 @@ def overview(engine, token, hidden_key=""):
         body += todo
     elif not (rows or show["tiles"]):
         body += empty("tv", t("Nothing to see here"), t("Everything on this page is hidden or switched off."),
-                      f'<a class="btn primary" href="/settings#home">{e(t("Choose what to show"))}</a>')
+                      f'<a class="btn primary" href="/settings/view#home">{e(t("Choose what to show"))}</a>')
     else:
-        body += f'<p class="then"><a class="btn" href="/then">{icon("past")}{e(t("What was on?"))}</a></p>'
         tiles = [(f"#{key}", ROW_LOOK[key][0], t(ROW_LOOK[key][1]) if ROW_LOOK[key][1] else last_days(cfg["days"]), len(items))
                  for key, _, items in rows]
         tiles.append(("/missing", "miss", t("Not owned"), len(unwanted.visible(st.get("missing", []), gone))))
@@ -454,7 +456,7 @@ def overview(engine, token, hidden_key=""):
     top = (f'<span class="upd">{e(t("Last update: {at}", at=at))}</span><form method="post" action="/refresh">{hidden("token", token)}'
            f'<button class="btn">{icon("refresh")}{e(t("Refresh now"))}</button></form>')
     body += toast(token, hidden_key, "home")
-    return page(engine, token, "/", t("On now"), "tv", body, top, '<meta http-equiv="refresh" content="10">' if running else "")
+    return page(engine, token, "/", t("Now on TV"), "tv", body, top, '<meta http-equiv="refresh" content="10">' if running else "")
 
 
 def film_id(f):
@@ -470,13 +472,18 @@ def missing_url(sort, f=None):
     return "/missing" + ("?order=" + sort if sort else "") + (f"#{film_id(f)}" if f else "")
 
 
-def back(sort):
-    """Form field: the order of the missing list, to return to after a click."""
-    return hidden("order", sort) if sort else ""
+def program_url(q="", f=None):
+    return "/program" + ("?" + urllib.parse.urlencode({"q": q}) if q else "") + (f"#{film_id(f)}" if f else "")
 
 
-def add_button(token, f, m, label, sort=""):
-    return (f'<form method="post" action="/radarr">{hidden("token", token)}{hidden("film", radarr.film_key(f))}{hidden("tmdb", m["tmdb"])}{back(sort)}'
+def back(sort, q=""):
+    """Form fields: the order of the missing list, or the search of the Guide, to return to after a click."""
+    return (hidden("order", sort) if sort else "") + (hidden("q", q) if q else "")
+
+
+def add_button(token, f, m, label, sort="", q=None):
+    where = back(sort) if q is None else hidden("from", "program") + back("", q)
+    return (f'<form method="post" action="/radarr">{hidden("token", token)}{hidden("film", radarr.film_key(f))}{hidden("tmdb", m["tmdb"])}{where}'
             f'<button class="btn sm rad">{icon("plus")}{e(label)}</button></form>')
 
 
@@ -495,7 +502,7 @@ def movie_state(cfg, m):
     return f'<span class="state">{e(text)}</span>{radarr_link(cfg, m["tmdb"])}'
 
 
-def radarr_action(engine, cfg, token, f, sort="", named=True):
+def radarr_action(engine, cfg, token, f, sort="", named=True, q=None):
     """What can be done with a missing film. A certain film can be added at once, otherwise one is picked from a list.
     named: under the button the title from Radarr, when it differs."""
     entry = engine.radarr.entry(cfg, f)
@@ -505,10 +512,11 @@ def radarr_action(engine, cfg, token, f, sort="", named=True):
     if len(exact) == 1:
         m = exact[0]
         other = f'<span class="as">{e(m["t"])}</span>' if named and norm(m["t"]) != norm(f["title"]) else ""
-        button = add_button(token, f, m, t("Add to Radarr"), sort) if cfg["radarr"]["profile"] and cfg["radarr"]["folder"] else ""
+        button = add_button(token, f, m, t("Add to Radarr"), sort, q) if cfg["radarr"]["profile"] and cfg["radarr"]["folder"] else ""
         return (movie_state(cfg, m) or button) + other
     if entry["items"]:
-        query = urllib.parse.urlencode({"film": radarr.film_key(f), **({"order": sort} if sort else {})})
+        query = urllib.parse.urlencode({"film": radarr.film_key(f), **({"order": sort} if sort else {}),
+                                        **({} if q is None else {"from": "program", "q": q})})
         return f'<a class="btn sm rad" href="/radarr?{e(query)}">{e(t("Choose the film in Radarr"))}</a>'
     return f'<span class="as">{e(t("Radarr found no such film"))}</span>'
 
@@ -519,7 +527,7 @@ def radarr_note(engine, cfg, items):
         return errors([f"Radarr: {engine.radarr.error}"])
     if not (cfg["radarr"]["profile"] and cfg["radarr"]["folder"]):
         text = t("To add films to Radarr, choose a quality profile and folder in {open}Settings{close}.",
-                 open='<a href="/settings#radarr">', close="</a>")
+                 open='<a href="/settings/radarr">', close="</a>")
         return f'<p class="hint">{text}</p>'
     entries = [entry for f in items if (entry := engine.radarr.entry(cfg, f))]
     if len(entries) < len(items):
@@ -579,7 +587,7 @@ def miss_card(f, m, certain, pictures, action):
     return out + f'<p class="out">{search}{outside(details.links(f, m))}</p>{action}</div></article>'
 
 
-def choose(engine, token, key, sort=""):
+def choose(engine, token, key, sort="", q=None):
     """Candidates for a film that cannot be recognised for certain. None: no such film on the list."""
     cfg = config.load()
     f = lacking(engine, key)
@@ -595,11 +603,12 @@ def choose(engine, token, key, sort=""):
         body += (f'<article class="card"><div class="head">{cover(m, m["t"])}<div><h2>{e(m["t"])}</h2>'
                  f'<p class="note">{e(m["y"] or t("year unknown"))}{original}</p>{scores(m)}</div></div>'
                  f'<p>{e(m["text"] or t("No description."))}</p><div class="act">'
-                 + (movie_state(cfg, m) or (add_button(token, f, m, t("Add to Radarr"), sort) if can else ""))
+                 + (movie_state(cfg, m) or (add_button(token, f, m, t("Add to Radarr"), sort, q) if can else ""))
                  + outside(x for x in details.links(f, m) if x[0] in ("IMDb", "TMDB")) + '</div></article>')
     body += "</div>"
-    return page(engine, token, "/missing", t("Choose a film"), "miss", body,
-                f'<a class="btn" href="{missing_url(sort, f)}">{e(t("Back to the list"))}</a>')
+    url = missing_url(sort, f) if q is None else program_url(q, f)
+    return page(engine, token, "/missing" if q is None else "/program", t("Choose a film"), "miss", body,
+                f'<a class="btn" href="{e(url)}">{e(t("Back to the list"))}</a>')
 
 
 def missing(engine, token, problems=(), sort="", hidden_key=""):
@@ -634,12 +643,12 @@ def missing(engine, token, problems=(), sort="", hidden_key=""):
         checked = any(s.get("libraries") for s in st.get("servers", {}).values()) and not st.get("failed")
         body += '<div class="sec">' + (unready(config.load()) or (
             empty("miss", t("Nothing is missing"), t("You have all the films {since} and the upcoming ones.", since=since)) if checked else
-            empty("alert", t("Not checked yet"), t('The list appears after a successful update. Details are in "On now".')))) + "</div>"
+            empty("alert", t("Not checked yet"), t('The list appears after a successful update. Details are in "Now".')))) + "</div>"
     body += toast(token, hidden_key, "missing", sort)
     return page(engine, token, "/missing", t("Missing"), "miss", body)
 
 
-def then_card(f, found, pictures, repeats):
+def then_card(f, found, pictures, repeats, hide=""):
     """found: what Engine.find() knows about the film."""
     film = dict(f, links=found["links"], posters=found["posters"])
     image = picture(film) if film["posters"] else f'<div class="ph">{logo(f, pictures) or icon("film")}</div>'
@@ -650,7 +659,7 @@ def then_card(f, found, pictures, repeats):
         if f.get("text") else ""
     return (f'<article class="miss">{image}<div class="what"><h3>{e(f["title"])}</h3><p>{facts}</p>'
             f'<p class="when"><time>{e(day_and_time(f["start"]))} - {clock(f["stop"])}</time><span>{e(f["ch"])}</span></p>'
-            f'{text}<p class="out">{outside(details.links(f, None))}</p>{repeat(repeats, f)}<div class="act">{owned}</div></div></article>')
+            f'{text}<p class="out">{outside(details.links(f, None))}</p>{repeat(repeats, f)}<div class="act">{owned}<span class="grow"></span>{hide}</div></div></article>')
 
 
 def then_page(engine, token, query):
@@ -659,10 +668,10 @@ def then_page(engine, token, query):
     one = lambda name: q.get(name, [""])[0]
     films = config.load_json("films.json", {}).get("data") or []
     channels = list(dict.fromkeys(epg.shown(cfg["channels"])))
-    top = f'<a class="btn" href="/">{e(t("On now"))}</a>'
+    top = f'<a class="btn" href="/program">{e(t("Guide"))}</a>'
     if not films or not channels:
-        body = empty("alert", t("No TV guide yet"), t('The list appears after a successful update. Details are in "On now".'))
-        return page(engine, token, "/", t("What was on?"), "past", body, top)
+        body = empty("alert", t("No TV guide yet"), t('The list appears after a successful update. Details are in "Now".'))
+        return page(engine, token, "/program", t("What was on?"), "past", body, top)
     today = datetime.now().date()
     oldest = min(datetime.fromtimestamp(f["start"]).date() for f in films)
     days = [today - timedelta(days=i) for i in range(min(7, max(0, (today - oldest).days)) + 1)]
@@ -680,7 +689,7 @@ def then_page(engine, token, query):
             f'<label class="field">{e(t("Hour"))}<input type="time" name="at" value="{e(at)}" required></label>'
             f'<button class="btn primary">{e(t("Show"))}</button></form>')
     if "ch" not in q:
-        return page(engine, token, "/", t("What was on?"), "past", body, top)
+        return page(engine, token, "/program", t("What was on?"), "past", body, top)
     when = datetime.combine(chosen, datetime.strptime(at, "%H:%M").time())
     if when.hour < cfg["day_start"]:  # the TV day runs into the night
         when += timedelta(days=1)
@@ -689,7 +698,7 @@ def then_page(engine, token, query):
     if not first <= ts < last:
         body += empty("alert", t("No TV guide for that time"), t("Antenarr has the guide from {first} to {last}.",
                       first=day_and_time(first), last=day_and_time(last)))
-        return page(engine, token, "/", t("What was on?"), "past", body, top)
+        return page(engine, token, "/program", t("What was on?"), "past", body, top)
     there = {f["start"]: f for f in films if channel_key(f["ch"]) == channel_key(channel)}.values()  # HD and SD once
     on = [f for f in there if f["start"] <= ts < f["stop"]]
     close = on or sorted((f for f in there if ts < f["start"] <= ts + 2700 or ts - 1800 < f["stop"] <= ts), key=lambda f: f["start"])
@@ -699,7 +708,7 @@ def then_page(engine, token, query):
         repeats, pictures = Repeats(now), config.load_json("logos.json", {})
         body += (f'<h2 class="then">{e(t("On then") if on else t("Close to that hour"))}</h2><div class="missgrid">'
                  + "".join(then_card(f, x, pictures, repeats) for f, x in zip(close, engine.find_all(cfg, close))) + "</div>")
-    return page(engine, token, "/", t("What was on?"), "past", body, top)
+    return page(engine, token, "/program", t("What was on?"), "past", body, top)
 
 
 def thanks_card(cfg, x, links):
@@ -713,15 +722,15 @@ def thanks_card(cfg, x, links):
             f'<div class="act"><span class="state {style}">{e(state)}</span><span class="grow"></span>{buttons({"links": links})}{other}</div></article>')
 
 
-def thanks_list(engine, token):
-    """What came to the library because of the app."""
+def mine(engine, token):
+    """"Mine": what came to the library because of the app."""
     cfg = config.load()
     held = engine.holdings(cfg, {x["tmdb"] for x in thanks.load()["films"] if x.get("tmdb")})
     data = thanks.arrived(held)
     films = sorted(data["films"], key=lambda x: -x["at"])
     intro = t("Films that Antenarr itself added to Radarr, when Radarr did not have them. Counted since {day}; "
               "nothing earlier is guessed.", day=clock(data["since"], t("%d %b %Y")))
-    body = f'<p class="hint">{e(intro)}</p>'
+    body = f'<h2 class="then">{e(t("Thanks to Antenarr"))}</h2><p class="hint">{e(intro)}</p>'
     body += '<div class="tiles n2" style="--n:2">' + "".join(
         f'<div class="tile"><i>{icon(i)}</i><div><b>{count}</b><span>{e(text)}</span></div></div>' for i, text, count in (
             ("film", t("In the library"), sum(bool(x.get("seen")) for x in films)),
@@ -731,12 +740,12 @@ def thanks_list(engine, token):
             thanks_card(cfg, x, held.get(x["tmdb"], {})) for x in films) + "</div>")
     else:
         body += '<div class="sec">' + empty("heart", t("Nothing yet"), t('Add a film to Radarr in "Missing" and it shows here.')) + "</div>"
-    return page(engine, token, "/thanks", t("Thanks to Antenarr"), "heart", body)
+    return page(engine, token, "/mine", t("Mine"), "heart", body)
 
 
 def not_found(engine, token):
     return page(engine, token, "", t("No such page"), "alert", empty(
-        "alert", t("No such page"), t('Check the address or go back to "On now".'), f'<a class="btn" href="/">{e(t("On now"))}</a>'))
+        "alert", t("No such page"), t('Check the address or go back to "Now".'), f'<a class="btn" href="/">{e(t("Now"))}</a>'))
 
 
 def switch(name, checked, label):
@@ -752,96 +761,10 @@ def field(label, name, value="", kind="text", extra=""):
     return f'<label class="field">{label}<input type="{kind}" name="{name}" value="{e(value)}" {extra}></label>'
 
 
-def server_card(kind, cls, cfg, stored, draft):
-    s = cfg[kind]
-    keep = "".join(hidden(f"{kind}_lib", x) for x in s["libraries"])  # when the list cannot be shown, the choice must not be lost
-    saved = e(t("Saved (empty = no change)") if stored["key"] else t("Paste"))
-    body = (f'<section class="card server {STYLE[kind]}" aria-label="{kind.capitalize()}"><h2>{icon("server")}{kind.capitalize()}'
-            f'{switch(f"{kind}_on", s["on"], e(t("Enabled")))}</h2><p class="note">{e(t("Turning it off removes the collections created by the app."))}</p>'
-            + field(e(t("Address")), f"{kind}_url", s["url"], "url",
-                    f'placeholder="http://{e(t("ADDRESS"))}:{32400 if kind == "plex" else 8096}"')
-            + field(e(t("Plex token (X-Plex-Token)") if kind == "plex" else t("Jellyfin API key")), f"{kind}_key", "", "password",
-                    f'autocomplete="off" placeholder="{saved}"'))
-    if draft:
-        body += keep
-    elif s["url"] and s["key"]:
-        try:
-            server = cls(s, timeout=8)
-            found = f'<div class="status"><span class="dot"></span>{e(t("Connected"))} · {e(server.info())}</div>'
-            checks = "".join(check(f"{kind}_lib", lib, lib in s["libraries"], title) for lib, title in server.libraries())
-            body += found + (f'<div class="field">{e(t("Film libraries"))}<div class="checks">{checks}</div></div>' if checks else
-                             f'<p class="note">{e(t("This server has no film library."))}</p>')
-            if checks and not s["libraries"]:
-                body += f'<p class="note">{e(t("Tick libraries and save."))}</p>'
-        except Exception as ex:
-            body += errors([t("No connection: {error}", error=reason(ex))]) + keep
-    if kind == "plex":
-        note = t('Where Plex shows the rows, you choose for each of them in the "Rows" section.')
-    else:
-        note = t("Jellyfin shows rows as collections, without its own rows on the home screen.")
-    return body + f'<p class="note">{e(note)}</p></section>'
-
-
 def select(label, name, options, value):
     """options: [(value, text)]. A saved value missing from the list (e.g. a removed profile) goes back to "Choose"."""
     return (f'<label class="field">{label}<select name="{name}"><option value="">{e(t("Choose"))}</option>' + "".join(
         f'<option value="{e(v)}"{" selected" if v == value else ""}>{e(text)}</option>' for v, text in options) + "</select></label>")
-
-
-LINK_NOTE = mark('Fill in only if your browser cannot open the address above (for example localhost or a container name). '
-                 '"Show in Radarr" opens this one.')
-
-
-def radarr_card(s, stored, draft):
-    intro = t('Films in "Missing" will get "Add to Radarr". Nothing is added by itself. '
-              "Radarr also helps to find films that you have under another title.")
-    body = (f'<section class="card server rad wide" id="radarr" aria-label="Radarr"><h2>{icon("plus")}Radarr'
-            f'{switch("radarr_on", s["on"], e(t("Enabled")))}</h2><p class="note">{e(intro)}</p><div class="two">'
-            + field(e(t("Address")), "radarr_url", s["url"], "url", f'placeholder="http://{e(t("ADDRESS"))}:7878"')
-            + field(e(t("Radarr API key")), "radarr_key", "", "password",
-                    f'autocomplete="off" placeholder="{e(t("Saved (empty = no change)") if stored["key"] else t("Paste"))}"') + "</div>"
-            + field(e(t("Address for links (optional)")), "radarr_link", s["link"], "url",
-                    f'placeholder="{e(s["url"]) or "http://" + e(t("ADDRESS")) + ":7878"}"')
-            + f'<p class="note">{e(t(LINK_NOTE))}</p>')
-    lists = hidden("radarr_profile", s["profile"] or "") + hidden("radarr_folder", s["folder"])  # without a connection the choice stays
-    if not draft and s["url"] and s["key"]:
-        try:
-            server = radarr.Radarr(s, timeout=8)
-            found = f'<div class="status"><span class="dot"></span>{e(t("Connected"))} · {e(server.info())}</div>'
-            chosen = (select(e(t("Quality profile")), "radarr_profile", server.profiles(), s["profile"])
-                      + select(e(t("Films folder")), "radarr_folder", [(x, x) for x in server.folders()], s["folder"]))
-            body, lists = body + found, f'<div class="two">{chosen}</div>'
-            if not (s["profile"] and s["folder"]):
-                lists += f'<p class="note">{e(t("Choose a quality profile and a folder, then save."))}</p>'
-        except Exception as ex:
-            body += errors([t("No connection: {error}", error=reason(ex))])
-    elif not draft:
-        body += f'<p class="note">{e(t("Save the address and key, then you can choose a quality profile and a folder."))}</p>'
-    return body + lists + switch("radarr_search", s["search"], e(t("Search right after adding"))) + "</section>"
-
-
-def home_card(cfg):
-    """What is visible in "On now". It does not change rows and collections on the servers."""
-    items = {"tiles": t("Tiles with numbers"), **{key: config.row_name(cfg, key) for key in config.ROWS}}
-    note = t('What "On now" in Antenarr shows. Rows and collections in Plex and Jellyfin stay unchanged.')
-    return (f'<section class="card wide" id="home"><h2>{icon("tv")}{e(t("Home page"))}</h2><p class="note">{e(note)}</p>'
-            + hidden("home_shown", 1) + '<div class="checks">' + "".join(
-                check("home", key, cfg["home"][key], text) for key, text in items.items())
-            + f'</div><p class="note">{e(t("A row switched off in the Rows section does not show in On now either."))}</p></section>')
-
-
-LOOKS = {"default": mark("Default"), "turquoise": mark("Turquoise")}  # config.THEMES
-
-
-def language_card(cfg):
-    options = "".join(f'<option value="{code}"{" selected" if code == cfg["language"] else ""} lang="{code}">{name}</option>'
-                      for code, name in i18n.LANGUAGES.items())
-    themes = "".join(f'<option value="{code}"{" selected" if code == cfg["theme"] else ""}>{e(t(name))}</option>'
-                     for code, name in LOOKS.items())
-    return (f'<section class="card wide" id="language"><h2>{icon("gear")}{e(t("Language and appearance"))}</h2>'
-            f'<label class="field">{e(t("Language"))}<select name="language">{options}</select></label>'
-            f'<label class="field">{e(t("Appearance"))}<select name="theme">{themes}</select></label>'
-            f'<p class="note">{e(t("The language of the panel and of row names in Plex and Jellyfin."))}</p></section>')
 
 
 def receiver_fields(cfg, stored):
@@ -859,10 +782,11 @@ def receiver_fields(cfg, stored):
     return body
 
 
-def guide_picker(cfg, stored, link, servers=None):
+def guide_picker(cfg, stored, link, servers=None, box=True):
     """The country and its ready TV guides, a link of one's own, the receiver or a server. link: what the link field shows.
-    servers: in the setup wizard, the connected ones; only their guides are offered there."""
-    url, box, own = cfg["epg_url"], cfg["guide"] == "receiver", cfg["guide"] in tvguide.OWN
+    servers: in the setup wizard, the connected ones; only their guides are offered there.
+    box: with the fields of the receiver; in Settings they are on the screen of its connection."""
+    url, own = cfg["epg_url"], cfg["guide"] in tvguide.OWN
     current = guides.country_of(url, cfg["guide_country"])
     shown = current or ("PL" if i18n.language() == "pl" else "")
     options = "" if shown else f'<option value="">{e(t("Choose a country"))}</option>'
@@ -880,123 +804,16 @@ def guide_picker(cfg, stored, link, servers=None):
                            for g in items) + "</div>")
     body += radio("own", t("Own link"), checked=not own and bool(url) and not current, extra=' id="own"')
     note = t("Films from the guide of your receiver, about a week ahead. Antenarr remembers the past days itself.")
-    body += radio("receiver", t("Decoder (Enigma2)"), note, box, ' id="receiver"')
+    body += radio("receiver", t("Decoder (Enigma2)"), note, cfg["guide"] == "receiver", ' id="receiver"')
     for kind in KINDS if servers is None else servers:
         note = (t("Films from the TV guide {name} has for live television, with its channel logos. Only read, from the server "
-                  "in the Servers section.", name=kind.capitalize()) if servers is None else
+                  "set under Connections.", name=kind.capitalize()) if servers is None else
                 t("Films from the TV guide {name} has for live television, with its channel logos. Only read.",
                   name=kind.capitalize()))
         body += radio(kind, kind.capitalize(), note, cfg["guide"] == kind)
     body += ('<div id="link">' + field(e(t("XMLTV address")), "epg_url", "" if current else link, "url",
                                       'id="epg_url" placeholder="https://"') + "</div>")
-    return body + f'<div id="box">{receiver_fields(cfg, stored)}</div>'
-
-
-def settings(engine, token, problems=(), draft=None):
-    """draft: an unsaved form with errors. No connecting then, as a saved token must not go to a new address."""
-    stored = config.load()
-    cfg = draft or stored
-    known = epg.names()
-    source = tvguide.chosen(stored)
-    ready = epg.current(source)  # not right after a change of the guide: the old list is still on disk
-    every = cfg["channels"] + [c for c in known if ready and c not in cfg["channels"]]
-    often = collections.Counter(known.values())  # two channels with one name are told apart by the identifier
-    absent = tvguide.remembered()  # names of ticks that this guide lacks
-    labels = {c: f"{known[c]} ({c})" if often[known.get(c)] > 1 else known.get(c) or absent.get(c, c) for c in every}
-    chips = "".join(f'<a href="#{anchor}">{e(text)}</a>' for anchor, text in (
-        ("servers", t("Servers")), ("radarr", "Radarr"),
-        ("home", t("Home page")), ("rows", t("Rows")), ("guide", t("TV guide")), ("unwanted", t("Hidden")), ("account", t("Account"))))
-    body = errors(problems) + (f'<nav class="chips" aria-label="{e(t("Settings sections"))}">{chips}</nav>'
-                               f'<p class="note wizlink"><a class="btn sm" href="/setup">{e(t("Setup wizard"))}</a>'
-                               f'<span>{e(t("The most important settings step by step. Your present ones stay."))}</span></p>'
-                               f'<form class="set" id="servers" method="post" action="/settings">{hidden("token", token)}')
-    body += language_card(cfg)
-    body += "".join(server_card(kind, cls, cfg, stored[kind], draft) for kind, cls in KINDS.items())
-    body += radarr_card(cfg["radarr"], stored["radarr"], draft) + home_card(cfg)
-    rows_note = t("The boxes under a name say where Plex shows the row. With none, only the collection in the library is left.")
-    body += f'<section class="card" id="rows"><h2>{icon("rows")}{e(t("Rows"))}</h2><p class="note">{e(rows_note)}</p>'
-    for key in config.ROWS:
-        row, default = cfg["rows"][key], config.default_name(key, cfg["days"])
-        label = f'<span class="sprite">{e(t("Turn on the row {name}", name=default))}</span>'
-        places = "".join(check(f"row_{key}_{place}", 1, row[place], t(text)) for place, text in PLACE_NAMES.items())
-        body += (f'<div class="row" role="group" aria-label="{e(default)}"><div class="rowline">{switch(f"row_{key}_on", row["on"], label)}'
-                 f'<input type="text" name="row_{key}_name" value="{e(config.row_name(cfg, key))}" maxlength="60" '
-                 f'aria-label="{e(t("Name of the row {name}", name=default))}"></div><div class="checks">{places}</div></div>')
-    body += ('<div class="two">' + field(e(t("How many last days (1-7)")), "days", cfg["days"], "number", 'min="1" max="7"')
-             + f'<p class="note">{e(t("For the last days row (today not counted) and the Missing list."))}</p>'
-             + field(e(t("The TV day starts at the hour")), "day_start", cfg["day_start"], "number", 'min="0" max="12"')
-             + field(e(t("Refresh every (minutes)")), "interval_min", cfg["interval_min"], "number", 'min="1" max="120"')
-             + "</div></section>")
-    body += (f'<section class="card" id="guide"><h2>{icon("antenna")}{e(t("TV guide"))}<span class="pill">'
-             f'{e(i18n.n(len(cfg["channels"]), "{count} selected", "{count} selected"))}</span></h2>')
-    changed = tvguide.chosen(cfg) != source
-    # a new address in a form with errors is what the user has just typed
-    body += guide_picker(cfg, stored, cfg["epg_url"] if cfg["epg_url"] != stored["epg_url"] else masked(cfg["epg_url"]))
-    body += f'<p class="note">{e(t("The listed guides are services of others, with their own terms, for your own use."))}</p>'
-    if stored["channels"]:  # shown by the script when another guide is picked
-        warning = t("Each guide names channels its own way. After saving, check the ticked channels: "
-                    "a channel the new guide does not have brings no films. Your ticks for the present guide "
-                    "are kept for the way back.")
-        choices = "".join(
-            f'<label class="check"><input type="radio" name="gone" value="{value}" data-hint="{e(hint)}"'
-            f'{" checked" if value == "drop" else ""} disabled><span>{e(text)}</span></label>'
-            for value, text, hint in (
-                ("drop", t("Untick the missing ones"),
-                 t("Saving unticks them. The ticks of the present guide are kept for the way back.")),
-                ("fresh", t("Choose channels anew"), t("Tick at least one channel in the list below, then save.")),
-                ("keep", t("Keep and skip"), t("They stay ticked and this guide skips them."))))
-        url = stored["epg_url"]
-        listed = guides.country_of(url, stored["guide_country"])
-        saved = stored["guide"] if stored["guide"] in tvguide.OWN else url if listed else "own"
-        body += (f'<div class="err" role="alert" id="switched" data-saved="{e(saved)}" data-link="{e("" if listed else masked(url))}" '
-                 f'data-busy="{e(t("Checking which ticked channels this guide has…"))}" '
-                 f'data-failed="{e(t("Could not check. Refresh the page and try again."))}"{"" if changed else " hidden"}>'
-                 f'{icon("alert")}<span>{e(warning)}</span>'
-                 f'<div class="checks" id="gone" role="radiogroup" aria-label="{e(t("The missing channels"))}" hidden>'
-                 f'{choices}<p class="note"></p></div>'
-                 f'<button type="button" class="btn sm" hidden>{e(t("Do not change the guide"))}</button></div>')
-    if not tvguide.chosen(cfg):
-        body += f'<p class="note">{e(t("Choose a TV guide or type your own link, then save. Channels appear here after that."))}</p>'
-    elif source and not ready:
-        wait = t("The channel list of this guide is not downloaded yet. Reload the page in a moment; "
-                 "if this stays, the start page says why.")
-        body += f'<p class="note">{e(wait)}</p>'
-    if gone := tvguide.missing(stored):
-        note = i18n.n(len(gone), "{count} ticked channel is not in this TV guide and is skipped: {names}. It stays ticked "
-                      "for a guide that has it.", "{count} ticked channels are not in this TV guide and are skipped: {names}. "
-                      "They stay ticked for a guide that has them.",
-                      names=", ".join(labels.get(c) or absent.get(c, c) for c in gone))
-        button = (f'<button class="btn sm" form="untick">{e(t("Untick the missing ones"))}</button>'
-                  if len(gone) < len(stored["channels"]) else "")  # never all of them: the list cannot be empty
-        body += f'<div id="lacking"><p class="note">{e(note)}</p>{button}</div>'
-    search = e(t("Search channels"))
-    body += (f'<div class="search">{icon("search")}<input type="search" id="search" placeholder="{search} ({len(every)})" '
-             f'aria-label="{search}"></div><p class="note" id="none" hidden>{e(t("No such channel."))}</p><div class="channels">'
-             + "".join(check("channel", c, c in cfg["channels"], labels[c]) for c in every) + "</div></section>")
-    body += (f'<div class="savebar"><span class="note">{e(t("Saving covers everything except the password."))}</span>'
-             f'<button class="btn primary">{e(t("Save settings"))}</button></div></form>'
-             f'<form id="untick" method="post" action="/untick" hidden>{hidden("token", token)}</form>{unwanted_card(token)}'
-             f'<div class="set" id="account">'
-             f'<form class="card" method="post" action="/password">{hidden("token", token)}<h2>{icon("lock")}{e(t("Panel password"))}</h2>'
-             + field(e(t("Current password")), "old", "", "password", 'required autocomplete="current-password"')
-             + field(e(t("New password (at least 8 characters)")), "new", "", "password", 'required minlength="8" autocomplete="new-password"')
-             + f'<button class="btn">{e(t("Change password"))}</button></form><form class="card" method="post" action="/logout">{hidden("token", token)}'
-             f'<h2>{icon("out")}{e(t("Session"))}</h2><p class="note">{e(t("Signing out affects only this device."))}</p>'
-             f'<button class="btn">{icon("out")}{e(t("Sign out"))}</button></form></div>')
-    return page(engine, token, "/settings", t("Settings"), "gear", body)
-
-
-def unwanted_card(token):
-    """The films marked "Not interested", to bring back."""
-    items = unwanted.films()
-    rows = "".join(
-        f'<li><span>{e(x["title"])}{e(" (" + str(x["year"]) + ")" if x["year"] else "")}</span>'
-        f'{unhide_button(token, x["key"], "settings", "", t("Restore"))}</li>' for x in items)
-    note = (t("These films are left out of the lists and of the rows in Plex and Jellyfin. Nothing was deleted.") if items else
-            t('Nothing is hidden. "Not interested" on a film card hides a film.'))
-    return (f'<div class="set" id="unwanted"><section class="card wide"><h2>{icon("hide")}{e(t("Hidden"))}<span class="pill">'
-            f'{films_count(len(items))}</span></h2><p class="note">{e(note)}</p>'
-            + (f'<ul class="kept">{rows}</ul>' if rows else "") + "</section></div>")
+    return body + (f'<div id="box">{receiver_fields(cfg, stored)}</div>' if box else "")
 
 
 def bad_url(url):
@@ -1100,104 +917,6 @@ def untick(form):
     cfg["channels"] = left
     config.save(cfg)
     return []
-
-
-def save_settings(form):
-    """Returns (list of problems, settings from the form); without problems it saves them."""
-    cfg, problems = config.load(), []
-    one = lambda name, default="": form.get(name, [default])[0].strip()
-    before = tvguide.chosen(cfg)
-    for kind in (*KINDS, "radarr"):
-        s = cfg[kind]
-        url, key = one(f"{kind}_url").rstrip("/"), one(f"{kind}_key")
-        name, on = kind.capitalize(), bool(one(f"{kind}_on"))
-        if url and bad_url(url):
-            problems.append(t("{name}: the address must look like this: http://ADDRESS:PORT", name=name))
-        if key and not re.fullmatch(r"[\w.~-]+", key, re.ASCII):
-            problems.append(t("{name}: the token or key has characters that are not allowed.", name=name))
-        if on and not (url and (key or s["key"])):
-            problems.append(t("{name}: an enabled server needs an address and a token or key.", name=name))
-        if s["url"] and not url:
-            # without the address the collections could no longer be removed from the server
-            if any(config.load_json("state.json", {}, strict=True).get(kind, {}).values()):
-                problems.append(t("{name}: first turn the server off and save, and clear the address once the collections are removed.", name=name))
-            s["key"] = key = ""
-        # a saved token must not go to another address
-        if url != s["url"] and s["key"] and not key:
-            problems.append(t("{name}: after changing the address, type the token or key again.", name=name))
-        if kind == "radarr":
-            profile, folder, same_place = one("radarr_profile"), one("radarr_folder")[:500], url == s["url"]
-            link = one("radarr_link").rstrip("/")  # only for the browser: the key never goes there
-            if link and bad_url(link):
-                problems.append(t("Radarr: the address for links must look like this: http://ADDRESS:PORT"))
-            s.update(on=on, url=url, link=link, key=key or s["key"], search=bool(one("radarr_search")),  # another Radarr: other profiles and folders
-                     profile=int(profile) if same_place and re.fullmatch(r"[0-9]{1,9}", profile) else 0,
-                     folder=folder if same_place else "")
-            continue
-        # the library id goes into a file name and a request address
-        libs = [x for x in dict.fromkeys(form.get(f"{kind}_lib", [])) if re.fullmatch(r"[A-Za-z0-9-]{1,64}", x)]
-        s.update(on=on, url=url, key=key or s["key"], libraries=libs)
-    for key in config.ROWS:
-        name = one(f"row_{key}_name")[:60]
-        # a default name is not stored, so it follows the language and the number of days
-        cfg["rows"][key] = {"on": bool(one(f"row_{key}_on")), "name": "" if config.is_default_name(key, name) else name,
-                            **{place: bool(one(f"row_{key}_{place}")) for place in config.PLACES}}
-    # fields missing from the form (a page opened before an update) stay as they were
-    if one("home_shown"):  # settings without a box here keep their value
-        cfg["home"] = {**cfg["home"], **{key: key in form.get("home", []) for key in config.DEFAULTS["home"]}}
-    try:
-        cfg["day_start"] = min(12, max(0, int(one("day_start", "5"))))
-        cfg["days"] = min(7, max(1, int(one("days", "3"))))
-        cfg["interval_min"] = min(120, max(1, int(one("interval_min", "5"))))
-    except ValueError:
-        problems.append(t("The number of days, the hour and the minutes must be numbers."))
-    problems += save_receiver(form, cfg["enigma2"])
-    url, picked = one("epg_url"), one("guide")
-    if picked:  # no choice in a page opened before an update
-        cfg["guide"] = picked if picked in tvguide.OWN else ""
-    if cfg["guide"] in tvguide.OWN:  # the link stays as it is, for the way back
-        if cfg["guide"] == "receiver":
-            if not cfg["enigma2"]["url"]:
-                problems.append(t("Receiver: enter the address."))
-        elif not (cfg[cfg["guide"]]["url"] and cfg[cfg["guide"]]["key"]):
-            problems.append(t("{name}: for its TV guide, type the address and the token or key in the Servers section.",
-                              name=cfg["guide"].capitalize()))
-    else:
-        url = link_picked(picked, url, cfg["epg_url"])  # pages opened before an update use the field
-        if url != cfg["epg_url"] and "***" in url:
-            problems.append(t("Type the whole TV guide address again: *** only stands for its hidden part."))
-        # a new install in English has no TV guide yet: the rest can be saved first
-        if (url or cfg["epg_url"]) and not re.fullmatch(r"https?://[!-~]+", url):
-            problems.append(t("The TV guide address must start with http:// or https://"))
-        cfg["guide_country"] = guides.country_of(url, one("guide_country", cfg["guide_country"]))
-        cfg["epg_url"] = url
-    chosen, had, after = form.get("channel", []), cfg["channels"], tvguide.chosen(cfg)
-    switched = other_guide(before, after)
-    # what to do with the ticks the new guide lacks, picked under the list of them that /guide-check gave
-    choice = one("gone") if before != after else ""
-    # "fresh": the form has the channels chosen anew, which the ticks of an earlier time must not replace
-    cfg["channels"] = (switched and choice != "fresh" and cfg["kept_channels"].get(guide_key(after))) or chosen
-    if choice == "drop":
-        lacked = set(form.get("lacked", []))
-        cfg["channels"] = [c for c in cfg["channels"] if c not in lacked]
-    if not cfg["channels"] and (had or epg.channels()):
-        problems.append(t("Choose at least one channel."))
-    left = had if choice == "fresh" else chosen or had
-    if switched and left:  # the ticks of the guide left are kept for the way back
-        kept = cfg["kept_channels"]
-        kept.pop(guide_key(before), None)
-        kept[guide_key(before)] = left
-        for old in list(kept)[:-8]:
-            del kept[old]
-    if one("language") in i18n.LANGUAGES:
-        cfg["language"] = one("language")
-    if one("theme") in config.THEMES:
-        cfg["theme"] = one("theme")
-    if not problems:
-        config.save(cfg)
-    elif choice:  # the list comes back as it was, and the choice is to be made again
-        cfg["channels"] = had if choice == "fresh" else chosen
-    return problems, cfg
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1350,9 +1069,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(wizard.page(self.engine, token, query))
         if path == "/radarr":
             q = urllib.parse.parse_qs(query)
-            sort = by_rating(q.get("order", [""])[0])
-            body = choose(self.engine, token, q.get("film", [""])[0], sort)
-            return self.reply(body) if body else self.reply(location=missing_url(sort))
+            sort, words = by_rating(q.get("order", [""])[0]), q.get("q", [""])[0] if q.get("from") == ["program"] else None
+            body = choose(self.engine, token, q.get("film", [""])[0], sort, words)
+            return self.reply(body) if body else self.reply(location=missing_url(sort) if words is None else program_url(words))
         gone = urllib.parse.parse_qs(query).get("hidden", [""])[0]
         if path == "/":
             return self.reply(overview(self.engine, token, gone))
@@ -1361,10 +1080,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(missing(self.engine, token, sort=sort, hidden_key=gone))
         if path == "/then":
             return self.reply(then_page(self.engine, token, query))
-        views = {"/settings": settings, "/thanks": thanks_list}
-        if path not in views:
+        if path == "/program":
+            return self.reply(program.page(self.engine, token, query, gone))
+        if path == "/thanks":  # its address before "Mine"
+            return self.reply(location="/mine")
+        if path == "/settings" or path.startswith("/settings/"):
+            topic = path.removeprefix("/settings").removeprefix("/")
+            if topic and topic not in prefs.SCREENS:
+                return self.reply(not_found(self.engine, token), 404)
+            return self.reply(prefs.screen(self.engine, token, topic, saved="saved=1" in query))
+        if path != "/mine":
             return self.reply(not_found(self.engine, token), 404)
-        self.reply(views[path](self.engine, token))
+        self.reply(mine(self.engine, token))
 
     def poster(self, path):
         try:
@@ -1376,7 +1103,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply("", 404)
         self.reply(found[1], kind=found[0], cache="private, max-age=86400")
 
-    def hide(self, key, place, sort=""):
+    def hide(self, key, place, sort="", q=""):
         """"Not interested" in a film of the lists. Nothing is deleted anywhere."""
         st = self.engine.status
         found = [f for items in (*st.get("rows", {}).values(), st.get("missing", [])) for f in items if radarr.film_key(f) == key]
@@ -1385,13 +1112,13 @@ class Handler(BaseHTTPRequestHandler):
         else:  # a page older than the last pass
             title, _, year = key.rpartition("|")
             if not title or len(key) > 300 or not re.fullmatch(r"([0-9]{4})?", year):
-                return self.reply(location=after_url(place, sort))
+                return self.reply(location=after_url(place, sort, q=q))
             f = {"title": title, "year": int(year) if year else None, "dir": []}
         key = unwanted.add(f)
         self.engine.nudge()  # the rows on the servers
-        self.reply(location=after_url(place, sort, key))
+        self.reply(location=after_url(place, sort, key, q))
 
-    def add_movie(self, token, key, tmdb, sort=""):
+    def add_movie(self, token, key, tmdb, sort="", q=None):
         f, cfg = lacking(self.engine, key), config.load()
         try:
             if not f or not re.fullmatch(r"[0-9]{1,9}", tmdb):
@@ -1399,16 +1126,18 @@ class Handler(BaseHTTPRequestHandler):
             added = self.engine.radarr.add(cfg, f, int(tmdb))
         except Exception as ex:
             log.warning("Radarr: %s", reason(ex))
-            return self.problem(token, sort, t("Not added to Radarr: {error}", error=reason(ex)))
+            return self.problem(token, sort, t("Not added to Radarr: {error}", error=reason(ex)), q)
         if added:  # Radarr did not have it
             try:
                 thanks.added(added, f["title"], bool(self.engine.holdings(cfg, {added["tmdb"]})))
             except Exception as ex:
                 log.warning("thanks: %s", reason(ex))
-        self.reply(location=missing_url(sort, f))
+        self.reply(location=missing_url(sort, f) if q is None else program_url(q, f))
 
-    def problem(self, token, sort, text):
-        """The missing list, with an error message."""
+    def problem(self, token, sort, text, q=None):
+        """The list the film was on, with an error message."""
+        if q is not None:
+            return self.reply(program.page(self.engine, token, urllib.parse.urlencode({"q": q}), problems=[text]))
         self.reply(missing(self.engine, token, [text], sort))
 
     def start(self, value):
@@ -1482,39 +1211,44 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(1)
             return self.reply(location="/")
         if path == "/radarr":
-            return self.add_movie(token, value("film"), value("tmdb"), by_rating(value("order")))
+            words = value("q") if value("from") == "program" else None
+            return self.add_movie(token, value("film"), value("tmdb"), by_rating(value("order")), words)
         if path == "/hide":
-            return self.hide(value("film"), value("from"), by_rating(value("order")))
+            return self.hide(value("film"), value("from"), by_rating(value("order")), value("q"))
         if path == "/unhide":
             unwanted.remove(value("film"))
             self.engine.nudge()
-            return self.reply(location=after_url(value("from"), by_rating(value("order"))))
+            return self.reply(location=after_url(value("from"), by_rating(value("order")), q=value("q")))
         if path == "/setup":
             location, body = wizard.send(self.engine, token, form)
             return self.reply(location=location) if location else self.reply(body)
         if path == "/guide-check":
             return self.reply(json.dumps(guide_check(form)), kind="application/json")
-        if path == "/settings":
+        if path == "/settings":  # a page open since before the Settings were split into screens
+            return self.reply(prefs.screen(self.engine, token, problems=[t(
+                "This page was open since before an update, so nothing was saved. Open the topic and save there.")]))
+        if path.startswith("/settings/") and (topic := path.removeprefix("/settings/")) in prefs.SAVERS:
             with config.LOCK:
-                problems, draft = save_settings(form)
+                problems, draft = prefs.save(topic, form)
             if problems:
-                return self.reply(settings(self.engine, token, problems, draft))
+                return self.reply(prefs.screen(self.engine, token, topic, problems, draft))
             self.engine.refresh()
-            return self.reply(location="/settings")
+            then = value("then")  # the page the user was leaving for
+            return self.reply(location=then if re.fullmatch(prefs.THEN, then) else f"/settings/{topic}?saved=1")
         if path == "/untick":
             with config.LOCK:
                 problems = untick(form)
             if problems:
-                return self.reply(settings(self.engine, token, problems))
+                return self.reply(prefs.screen(self.engine, token, "tv", problems))
             self.engine.refresh()
-            return self.reply(location="/settings#guide")
+            return self.reply(location="/settings/tv")
         if path == "/password":
             if not may_try(self.client_address[0]):
-                return self.reply(settings(self.engine, token, [t("Too many attempts. Try again in 5 minutes.")]), 429)
+                return self.reply(prefs.screen(self.engine, token, "account", [t("Too many attempts. Try again in 5 minutes.")]), 429)
             if not check_password(value("old"), saved):
-                return self.reply(settings(self.engine, token, [t("The password was not changed: the current one is different.")]))
+                return self.reply(prefs.screen(self.engine, token, "account", [t("The password was not changed: the current one is different.")]))
             if len(value("new")) < 8:
-                return self.reply(settings(self.engine, token, [t("The password was not changed: the new one is too short.")]))
+                return self.reply(prefs.screen(self.engine, token, "account", [t("The password was not changed: the new one is too short.")]))
             password = hash_password(value("new"))
             with config.LOCK:
                 config.save(dict(config.load(), password=password))

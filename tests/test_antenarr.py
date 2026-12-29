@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from antenarr import __main__, art, config, details, directors, epg, guides, i18n, logos, migrate, net, radarr, receiver  # noqa: E402
 from antenarr import thanks  # noqa: E402
-from antenarr import servers, web  # noqa: E402
+from antenarr import prefs, servers, web  # noqa: E402
 from antenarr.engine import Engine, windows  # noqa: E402
 
 KEY = {"plex": "TAJNY-plex-1", "jellyfin": "TAJNY-jelly-2", "radarr": "TAJNY-radarr-3"}  # ask() checks that none of this reaches the browser
@@ -402,6 +402,12 @@ class Base(unittest.TestCase):
                 "jellyfin_url": self.jelly.url, "jellyfin_lib": "lib1", "epg_url": self.tv.url, "channel": ["K0", "K1"],
                 "day_start": 5, "interval_min": 5, "days": 3}
         return {k: v for k, v in dict(base, **fields).items() if v is not None}
+
+    def save(self, topic, **fields):
+        """The form of one Settings screen, which says what it has."""
+        rows = [f"row_{key}" for key in config.ROWS if any(f.startswith(f"row_{key}_") for f in fields)]
+        shown = {"tv": ["channels"], "view": [], "collections": rows}.get(topic, [topic])
+        return self.ask("POST", f"/settings/{topic}", self.form(**fields, shown=shown))
 
 
 class EngineTest(Base):
@@ -968,7 +974,7 @@ class EpgTest(Base):
         self.assertEqual([f["ch"] for f in epg.films(["K0", "K1", "K2"])], ["Das Erste", "Cine", "Cine"])
         self.assertEqual(epg.shown(["K0", "K9"]), ["Das Erste", "K9"])
         self.login()
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/tv").text
         self.assertIn('value="K0" checked><span title="Das Erste">', page)
         self.assertIn('value="K1" checked><span title="Cine (K1)">', page)
         self.assertIn("Das Erste", self.ask("GET", "/").text)
@@ -987,7 +993,7 @@ class EpgTest(Base):
         self.assertEqual(epg.missing(url + "?other", ["K1"]), [])
         self.assertEqual(config.load()["channels"], ["K0", "K1", "K2"])  # they stay ticked
         self.login()
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/tv").text
         self.assertIn("2 zaznaczonych kanałów nie ma w tym programie TV, więc są pomijane: K1, K2.", page)
         self.assertIn('value="K1" checked', page)
         self.tv.data = self.tv.data.replace(b'<channel id="K0"/>', b"")
@@ -1025,6 +1031,93 @@ class EpgTest(Base):
             ("part without a season", 2019)])
 
 
+class SettingsScreensTest(Base):
+    """One screen per topic, each saving only what it has."""
+
+    def setUp(self):
+        super().setUp()
+        cfg = config.load()
+        cfg.update(day_start=7, interval_min=9, days=6, theme="turquoise", channels=["K2", "K0"])
+        cfg["home"]["tiles"] = False
+        cfg["rows"]["today"] = {"on": True, "name": "Moje", "own": True, "shared": False, "recommended": True}
+        cfg["radarr"].update(on=True, url="http://127.0.0.1:9", key=KEY["radarr"], profile=4, folder="/filmy", search=True)
+        cfg["enigma2"].update(url="127.0.0.1:9", login="root", password="haslo")
+        config.save(cfg)
+        self.login()
+        self.before = config.load()
+
+    def test_a_bare_request_changes_nothing(self):
+        stray = {"plex_on": "", "radarr_on": "", "enigma2_clear": 1, "home": "today", "gone": "drop", "lacked": "K0"}
+        for topic in prefs.SAVERS:
+            for fields in ({}, stray):
+                r = self.ask("POST", f"/settings/{topic}", dict(fields, token=self.token))
+                self.assertEqual(r.status, 303, topic)
+                self.assertEqual(config.load(), self.before, (topic, fields))
+
+    def test_a_screen_leaves_the_others_alone(self):
+        for topic, group, fields in (
+                ("plex", "plex", {"plex_url": self.plex.url}), ("jellyfin", "jellyfin", {"jellyfin_url": self.jelly.url}),
+                ("radarr", "radarr", {"radarr_url": "http://127.0.0.1:9"}), ("decoder", "enigma2", {"enigma2_url": "127.0.0.1:7"}),
+                ("view", "theme", {"theme": "default"}), ("collections", "days", {"days": 2}),
+                ("tv", "interval_min", {"interval_min": 30, "shown": ""})):
+            config.save(self.before)
+            form = dict({"token": self.token, "shown": topic}, **fields)
+            if topic == "decoder":
+                form.update(enigma2_login="root", enigma2_password="nowe")
+            self.assertEqual(self.ask("POST", f"/settings/{topic}", form).status, 303, topic)
+            after = config.load()
+            self.assertNotEqual(after[group], self.before[group], topic)
+            self.assertEqual({k: v for k, v in after.items() if k != group},
+                             {k: v for k, v in self.before.items() if k != group}, topic)
+
+    def test_the_old_form_saves_nothing(self):
+        """A page left open since before the update posts everything at once, without what the screens say."""
+        r = self.ask("POST", "/settings", self.form(plex_on=None, jellyfin_lib=None, interval_min=99, channel=["K1"]))
+        self.assertIn("nic nie zostało zapisane", r.text)
+        self.assertEqual(config.load(), self.before)
+
+    def test_emptied_numbers_stay(self):
+        self.assertEqual(self.save("tv", day_start="", interval_min="", channel=["K2", "K0"],
+                                   epg_url=self.before["epg_url"]).status, 303)
+        self.assertEqual(self.save("collections", days="").status, 303)
+        self.assertEqual(config.load(), self.before)
+
+    def test_the_lists_ask_no_server(self):
+        self.engine.run()
+        self.plex.seen.clear(), self.jelly.seen.clear()
+        menu = self.ask("GET", "/settings").text
+        for topic in prefs.TOPICS:
+            self.assertIn(f'<a class="tlink" href="/settings/{topic}">', menu)
+        self.assertIn("Radarr: brak połączenia", menu)
+        devices = self.ask("GET", "/settings/connections").text
+        for key in prefs.DEVICES:
+            self.assertIn(f'<a class="tlink" href="/settings/{key}">', devices)
+        self.assertEqual((self.plex.seen, self.jelly.seen), ([], []))
+        self.assertIn('href="/setup"', menu)
+
+    def test_screens(self):
+        for topic in prefs.SCREENS:
+            page = self.ask("GET", f"/settings/{topic}").text
+            up = "/settings/connections" if topic in prefs.DEVICES else "/settings"
+            self.assertIn(f'<p class="back"><a href="{up}">', page, topic)
+            self.assertEqual('<div class="savebar">' in page, topic in prefs.SAVERS, topic)
+            self.assertNotIn("haslo", page)
+        self.assertIn("Zniknie tylko w Antenarr", self.ask("GET", "/settings/view").text)
+        self.assertIn("Wyłączenie rzędu usuwa jego kolekcję", self.ask("GET", "/settings/collections").text)
+        self.assertIn("Zapisano.", self.ask("GET", "/settings/view?saved=1").text)
+        for path in ("/settings/nic", "/settings/tv/x", "/settings/"):
+            self.assertIn(self.ask("GET", path).status, (200, 404) if path == "/settings/" else (404,), path)
+        self.assertEqual(self.ask("POST", "/settings/nic", {"token": self.token}).getheader("Location"), "/")
+        self.assertEqual(config.load(), self.before)
+
+    def test_the_way_on_after_saving(self):
+        for then, location in (("/settings/tv", "/settings/tv"), ("/settings#x", "/settings#x"), ("/", "/"),
+                               ("//zla.example", "/settings/view?saved=1"), ("http://zla.example", "/settings/view?saved=1"),
+                               ("/settings\r\nSet-Cookie: a=b", "/settings/view?saved=1")):
+            r = self.ask("POST", "/settings/view", {"token": self.token, "then": then})
+            self.assertEqual(r.getheader("Location"), location, then)
+
+
 class PanelTest(Base):
     def test_everything_needs_login(self):
         self.engine.run()
@@ -1053,7 +1146,7 @@ class PanelTest(Base):
         self.assertIn("Drugi &lt;Film&gt;", r.text)
         self.assertNotIn("<Film>", r.text)
         self.assertIn("Nieobecny", self.ask("GET", "/missing").text)
-        self.assertIn("Połączono · Testowy", self.ask("GET", "/settings").text)
+        self.assertIn("Połączono · Testowy", self.ask("GET", "/settings/plex").text)
         self.assertEqual(self.ask("GET", "/nie-ma").status, 404)
 
     def test_cards(self):
@@ -1106,15 +1199,15 @@ class PanelTest(Base):
         self.login()
         for n, name, stored, shown in ((5, "Z ostatnich 3 dni", "", "Z ostatnich 5 dni"), (1, "", "", "Z ostatniego dnia"),
                                        (99, "Moje filmy", "Moje filmy", "Moje filmy"), (0, "Z ostatnich 7 dni", "", "Z ostatniego dnia")):
-            self.ask("POST", "/settings", self.form(days=n, row_recent_on=1, row_recent_name=name, row_recent_shared=1,
-                                                      row_today_own=1, row_today_name=""))
+            self.save("collections", days=n, row_recent_on=1, row_recent_name=name, row_recent_shared=1,
+                      row_today_own=1, row_today_name="")
             cfg = config.load()
             self.assertEqual((cfg["days"], cfg["rows"]["recent"]["name"], config.row_name(cfg, "recent")),
                              (min(7, max(1, n)), stored, shown))
-            self.assertIn(f'value="{shown}"', self.ask("GET", "/settings").text)
+            self.assertIn(f'value="{shown}"', self.ask("GET", "/settings/collections").text)
         self.assertEqual(cfg["rows"]["recent"], {"on": True, "name": "", "own": False, "shared": True, "recommended": False})
         self.assertEqual(cfg["rows"]["today"], {"on": False, "name": "", "own": True, "shared": False, "recommended": False})
-        self.assertIn('class="err"', self.ask("POST", "/settings", self.form(days="x")).text)
+        self.assertIn('class="err"', self.save("collections", days="x").text)
 
     def test_server_state_in_menu(self):
         self.login()
@@ -1169,14 +1262,14 @@ class PanelTest(Base):
         self.assertIn("--a:#ff3e00", page)
         orange = self.ask("GET", "/icon-64.png").data
         self.login()
-        settings = self.ask("GET", "/settings").text
+        settings = self.ask("GET", "/settings/view").text
         for text in ('<select name="theme">', '<option value="default" selected>Domyślny</option>', '<option value="turquoise">Turkusowy</option>'):
             self.assertIn(text, settings)
         cfg = config.load()
         for theme in ("turquoise", "pink"):  # an unknown value changes nothing
-            r = self.ask("POST", "/settings", self.form(theme=theme, epg_url=cfg["epg_url"], channel=cfg["channels"]))
+            r = self.save("view", theme=theme)
             self.assertEqual((r.status, config.load()["theme"]), (303, "turquoise"))
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/view").text
         for text in ('<html lang="pl" data-theme="turquoise">', 'href="/icon-180.png?v=turquoise"', 'src="/icon-512.png?v=turquoise"'):
             self.assertIn(text, page)
         self.assertNotEqual(self.ask("GET", "/icon-64.png?v=turquoise").data, orange)
@@ -1186,23 +1279,36 @@ class PanelTest(Base):
 
     def test_new_name_everywhere(self):
         self.login()
-        for path in ("/", "/missing", "/settings", "/nic"):
+        for path in ("/", "/program", "/missing", "/mine", "/settings", "/nic"):
             text = self.ask("GET", path).text
             self.assertIn(" · Antenarr</title>", text)
         self.assertEqual(servers.LABEL, "antenarr")
 
     def test_settings_keep_values(self):
-        """Saving the untouched form from the screen does not change the settings."""
+        """Saving an untouched screen does not change the settings."""
+        cfg = config.load()
+        cfg.update(day_start=7, interval_min=9, days=6, theme="turquoise", channels=["K2", "K0"])
+        cfg["home"]["tiles"] = False
+        cfg["rows"]["today"] = {"on": False, "name": "Moje", "own": True, "shared": False, "recommended": True}
+        cfg["radarr"].update(on=True, url="http://127.0.0.1:9", key=KEY["radarr"], profile=4, folder="/filmy", search=True)
+        cfg["enigma2"].update(url="127.0.0.1:9", login="root", password="haslo")
+        config.save(cfg)
         self.login()
         before = config.load()
-        text = self.ask("GET", "/settings").text.partition('action="/settings"')[2].partition("</form>")[0]
-        form = {}
-        for tag in re.findall(r"<input ([^>]*)>", text):
-            a = dict(re.findall(r'(\w+)="([^"]*)"', tag))
-            if "name" in a and (a["type"] not in ("checkbox", "radio") or tag.endswith(" checked")):
-                form.setdefault(a["name"], []).append(a["value"])
-        self.assertEqual(self.ask("POST", "/settings", form).getheader("Location"), "/settings")
-        self.assertEqual(config.load(), before)
+        for topic in prefs.SAVERS:
+            page = self.ask("GET", f"/settings/{topic}").text
+            text = page.partition(f'action="/settings/{topic}"')[2].partition("</form>")[0]
+            form = {}
+            for tag in re.findall(r"<input ([^>]*)>", text):
+                a = dict(re.findall(r'(\w+)="([^"]*)"', tag))
+                if "name" in a and (a.get("type") not in ("checkbox", "radio") or re.search(r" checked(?![^ ])", tag)):
+                    if " disabled" not in tag and a.get("value", ""):
+                        form.setdefault(a["name"], []).append(a.get("value", ""))
+            for name, options in re.findall(r'<select name="(\w+)"[^>]*>(.*?)</select>', text, re.S):
+                form[name] = re.findall(r'<option value="([^"]*)" selected', options)[:1]
+            r = self.ask("POST", f"/settings/{topic}", form)
+            self.assertEqual(r.getheader("Location"), f"/settings/{topic}?saved=1", (topic, r.text))
+            self.assertEqual(config.load(), before, topic)
 
     def test_script_matches_policy(self):
         import base64, hashlib
@@ -1211,7 +1317,8 @@ class PanelTest(Base):
         digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
         self.assertIn(f"'sha256-{digest}'", r.getheader("Content-Security-Policy"))
         self.login()
-        self.assertIsNone(re.search(r"\son\w+=|src=.?http", self.ask("GET", "/settings").text))
+        for path in ("/settings", *(f"/settings/{topic}" for topic in prefs.SCREENS)):
+            self.assertIsNone(re.search(r"\son\w+=|src=.?http", self.ask("GET", path).text), path)
 
     def test_poster(self):
         self.engine.run()
@@ -1253,13 +1360,15 @@ class PanelTest(Base):
         self.login()
         before = config.load()
         for headers in ({"Origin": "http://zla.example"}, {"Sec_Fetch_Site": "cross-site"}, {"Origin": "null"}):
-            self.assertEqual(self.ask("POST", "/settings", self.form(interval_min=77), **headers).status, 403)
+            for path in ("/settings", "/settings/tv"):
+                self.assertEqual(self.ask("POST", path, self.form(interval_min=77), **headers).status, 403)
         for token in ("", "zly", "żółć"):
-            r = self.ask("POST", "/settings", self.form(interval_min=77, token=token))
+            r = self.ask("POST", "/settings/tv", self.form(interval_min=77, token=token))
             self.assertEqual((r.status, r.getheader("Location")), (303, "/"))
         self.assertEqual(config.load(), before)
         own = {"Origin": f"http://127.0.0.1:{self.panel.server_port}"}
-        self.assertEqual(self.ask("POST", "/settings", self.form(interval_min=77), **own).getheader("Location"), "/settings")
+        r = self.ask("POST", "/settings/tv", self.form(interval_min=77), **own)
+        self.assertEqual(r.getheader("Location"), "/settings/tv?saved=1")
         self.assertEqual(config.load()["interval_min"], 77)
 
     def test_first_password(self):
@@ -1310,30 +1419,33 @@ class PanelTest(Base):
         self.addCleanup(other.server_close)
         self.addCleanup(other.shutdown)
         self.login()
-        r = self.ask("POST", "/settings", self.form(plex_url=other.url, interval_min=33))
+        r = self.save("plex", plex_url=other.url)
         self.assertIn("jeszcze raz", r.text)
-        self.assertIn('value="33"', r.text)  # typed values stay in the form
+        self.assertIn(f'value="{other.url}"', r.text)  # typed values stay in the form
+        self.assertIn(" data-dirty", r.text)
         self.assertEqual((other.seen, config.load()["plex"]["url"]), ([], self.plex.url))
 
     def test_bad_settings(self):
         self.login()
         before = config.load()
-        for bad in ({"plex_url": "file:///etc/passwd"}, {"plex_url": "http://"}, {"plex_url": "http://a:zz", "plex_key": "x"},
-                    {"plex_url": "http://a/?X-Plex-Token=q", "plex_key": "x"}, {"plex_key": "zły klucz"}, {"epg_url": "file:///x"},
-                    {"plex_key": 'a"b'}, {"channel": None}, {"interval_min": "abc"}):
-            self.assertIn('class="err"', self.ask("POST", "/settings", self.form(**bad)).text, bad)
+        for topic, bad in (("plex", {"plex_url": "file:///etc/passwd"}), ("plex", {"plex_url": "http://"}),
+                           ("plex", {"plex_url": "http://a:zz", "plex_key": "x"}),
+                           ("plex", {"plex_url": "http://a/?X-Plex-Token=q", "plex_key": "x"}), ("plex", {"plex_key": "zły klucz"}),
+                           ("tv", {"epg_url": "file:///x"}), ("plex", {"plex_key": 'a"b'}), ("tv", {"channel": None}),
+                           ("tv", {"interval_min": "abc"})):
+            self.assertIn('class="err"', self.save(topic, **bad).text, bad)
             self.assertEqual(config.load(), before, bad)
-        self.ask("POST", "/settings", self.form(plex_lib=["../../x", "1", "1"]))
+        self.save("plex", plex_lib=["../../x", "1", "1"])
         self.assertEqual(config.load()["plex"]["libraries"], ["1"])
 
     def test_removing_server_address(self):
         self.engine.run()
         self.login()
-        r = self.ask("POST", "/settings", self.form(plex_on=None, plex_url=None))
+        r = self.save("plex", plex_on=None, plex_url=None)
         self.assertIn("najpierw wyłącz", r.text)
         self.change(plex_on=False)
         self.engine.run()
-        self.ask("POST", "/settings", self.form(plex_on=None, plex_url=None))
+        self.save("plex", plex_on=None, plex_url=None)
         self.assertEqual((config.load()["plex"]["url"], config.load()["plex"]["key"]), ("", ""))
 
     def test_bad_requests(self):
@@ -1437,20 +1549,19 @@ class RadarrTest(Base):
 
     def test_settings_card(self):
         self.login()
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/radarr").text
         self.assertIn('name="radarr_url"', page)
         self.assertNotIn('<select name="radarr_', page)
         fields = {"radarr_on": 1, "radarr_url": self.radarr.url + "/filmy/", "radarr_key": KEY["radarr"]}
-        self.assertEqual(self.ask("POST", "/settings", self.form(**fields)).status, 303)
-        page = self.ask("GET", "/settings").text
+        self.assertEqual(self.save("radarr", **fields).status, 303)
+        page = self.ask("GET", "/settings/radarr").text
         for text in ("Połączono · Radarr 5.1", '<option value="4">HD &lt;1080&gt;</option>', '<option value="/filmy/dzieci">',
                      "Wybierz profil jakości i folder", "Zapisany (puste = bez zmian)"):
             self.assertIn(text, page)
-        self.ask("POST", "/settings", self.form(**dict(fields, radarr_key="", radarr_profile="6", radarr_folder="/filmy/pl",
-                                                         radarr_search=1)))
+        self.save("radarr", **dict(fields, radarr_key="", radarr_profile="6", radarr_folder="/filmy/pl", radarr_search=1))
         self.assertEqual(config.load()["radarr"], {"on": True, "url": self.radarr.url + "/filmy", "link": "", "key": KEY["radarr"],
                                                    "profile": 6, "folder": "/filmy/pl", "search": True})
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/radarr").text
         self.assertIn('<option value="6" selected>', page)
         self.assertIn('<option value="/filmy/pl" selected>', page)
 
@@ -1458,13 +1569,13 @@ class RadarrTest(Base):
         self.on()
         self.login()
         self.radarr.fail.append(("GET", "api", 503))
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/radarr").text
         self.assertIn("Brak połączenia: HTTP 503", page)
         self.assertIn('name="radarr_profile" value="4"', page)
         self.assertIn('name="radarr_folder" value="/filmy/pl"', page)
         self.radarr.fail.clear()
         self.radarr.app = "Sonarr"
-        self.assertIn("nie odpowiada Radarr", self.ask("GET", "/settings").text)
+        self.assertIn("nie odpowiada Radarr", self.ask("GET", "/settings/radarr").text)
 
     def test_key_never_goes_to_new_address(self):
         self.on()
@@ -1472,13 +1583,33 @@ class RadarrTest(Base):
         other = start(fake_radarr, app="Radarr")
         self.addCleanup(other.server_close), self.addCleanup(other.shutdown)
         fields = {"radarr_on": 1, "radarr_url": other.url, "radarr_key": "", "radarr_profile": 4, "radarr_folder": "/filmy/pl"}
-        page = self.ask("POST", "/settings", self.form(**fields)).text
+        page = self.save("radarr", **fields).text
         self.assertIn("Radarr: po zmianie adresu wpisz token lub klucz jeszcze raz.", page)
         self.assertEqual((other.seen, config.load()["radarr"]["url"]), ([], self.radarr.url + "/filmy"))
-        self.ask("POST", "/settings", self.form(**dict(fields, radarr_key="nowy")))
+        self.save("radarr", **dict(fields, radarr_key="nowy"))
         s = config.load()["radarr"]
         self.assertEqual((s["url"], s["key"], s["profile"], s["folder"]), (other.url, "nowy", 0, ""))  # another Radarr, other profiles
-        self.assertIn("Radarr: adres musi", self.ask("POST", "/settings", self.form(radarr_url="http://a/?apikey=1")).text)
+        self.assertIn("Radarr: adres musi", self.save("radarr", radarr_url="http://a/?apikey=1").text)
+
+    def test_add_from_the_guide_screen(self):
+        self.on()
+        self.engine.run()
+        self.login()
+        page = self.card("/program?q=nieobecny")
+        self.assertIn("Dodaj do Radarr", page)
+        self.assertIn('name="from" value="program"', page)
+        self.radarr.refuse = "Folder <zajęty>"
+        r = self.add(77, **{"from": "program", "q": "nieobecny"})
+        self.assertEqual(r.status, 200)
+        self.assertIn("<title>Program · Antenarr</title>", r.text)
+        self.assertIn("Folder &lt;zajęty&gt;", r.text)
+        self.radarr.refuse = ""
+        r = self.add(77, **{"from": "program", "q": "nieobecny"})
+        where = r.getheader("Location")
+        self.assertEqual((r.status, where.partition("#")[0]), (303, "/program?q=nieobecny"))
+        page = self.card(where.partition("#")[0])
+        self.assertIn(f'id="{where.partition("#")[2]}"', page)
+        self.assertIn("w Radarr, czeka", page)
 
     def test_add_sure_film(self):
         self.on()
@@ -1503,8 +1634,8 @@ class RadarrTest(Base):
         self.on(link="http://radarr.dom")
         self.engine.run()
         self.login()
-        self.assertIn('href="/thanks"', self.ask("GET", "/").text)
-        page = self.card("/thanks")
+        self.assertIn('href="/mine"', self.ask("GET", "/").text)
+        page = self.card("/mine")
         self.assertIn("Jeszcze nic", page)
         since = json.loads(read("thanks.json"))["since"]
         self.add(77)
@@ -1513,7 +1644,7 @@ class RadarrTest(Base):
         self.assertEqual(data["since"], since)
         self.assertEqual([(x["via"], x["tmdb"], x["t"], x["o"], x["y"]) for x in data["films"]],
                          [("radarr", 77, "Nieobecny", "The Absent", 2010)])
-        page = self.card("/thanks")
+        page = self.card("/mine")
         for text in ("Dodane przez Radarr", "Nieobecny (2010)", "The Absent", "Dodane ", ">czeka<",
                      'href="http://radarr.dom/movie/77"'):
             self.assertIn(text, page)
@@ -1525,7 +1656,7 @@ class RadarrTest(Base):
         self.engine.reload = True
         self.engine.run()
         self.assertTrue(json.loads(read("thanks.json"))["films"][0]["seen"])
-        page = self.card("/thanks")
+        page = self.card("/mine")
         self.assertIn(">jest w bibliotece<", page)
         self.assertIn("<b>1</b><span>W bibliotece</span>", page)
         self.assertIn('class="btn sm srvb', page)
@@ -1534,7 +1665,7 @@ class RadarrTest(Base):
         self.plex.films.pop(), self.jelly.films.pop()
         self.engine.reload = True
         self.engine.run()
-        page = self.card("/thanks")
+        page = self.card("/mine")
         self.assertIn("już nie ma w bibliotece", page)
         self.assertIn("<b>1</b><span>W bibliotece</span>", page)
 
@@ -1550,7 +1681,7 @@ class RadarrTest(Base):
         self.engine.reload = True
         self.engine.run()
         self.assertEqual([x["tmdb"] for x in json.loads(read("thanks.json"))["films"]], [77])
-        self.assertIn("Nieobecny (2010)", self.card("/thanks"))
+        self.assertIn("Nieobecny (2010)", self.card("/mine"))
 
     def test_thanks_leaves_out_what_radarr_or_the_library_had(self):
         self.on()
@@ -1559,7 +1690,7 @@ class RadarrTest(Base):
         self.radarr.movies[77] = dict(movie(77, "The Absent", 2010), id=1, hasFile=False)  # added elsewhere meanwhile
         self.add(77)
         self.assertEqual(self.radarr.added, [])
-        self.assertIn("Jeszcze nic", self.card("/thanks"))
+        self.assertIn("Jeszcze nic", self.card("/mine"))
         # in the library already, under a name the guide does not give: added, but it did not arrive thanks to the app
         self.radarr.movies.clear()
         self.plex.films.append({"ratingKey": "14", "title": "Zupełnie inaczej", "year": 2010, "Guid": [{"id": "tmdb://77"}]})
@@ -1569,7 +1700,7 @@ class RadarrTest(Base):
         cfg = config.load()
         self.assertEqual(list(self.engine.holdings(cfg, {77, 78})), [77])
         thanks.added({"tmdb": 77, "t": "The Absent", "y": 2010}, "Nieobecny", bool(self.engine.holdings(cfg, {77})))
-        self.assertIn("Jeszcze nic", self.card("/thanks"))
+        self.assertIn("Jeszcze nic", self.card("/mine"))
 
     def test_search_at_once(self):
         self.on(search=True, profile=6, folder="/filmy/dzieci")
@@ -1603,7 +1734,7 @@ class RadarrTest(Base):
         self.change(radarr_folder="")
         self.assertIn("wybierz w Ustawieniach profil", self.add(77).text)
         self.assertNotIn("Dodaj do Radarr", self.card())
-        self.assertIn('href="/settings#radarr"', self.card())
+        self.assertIn('href="/settings/radarr"', self.card())
         self.assertEqual(self.radarr.added, [])
 
     def test_refusal_is_shown(self):
@@ -1697,18 +1828,18 @@ class RadarrTest(Base):
         self.addCleanup(browsers.server_close), self.addCleanup(browsers.shutdown)
         fields = {"radarr_on": 1, "radarr_url": self.radarr.url + "/filmy", "radarr_key": "", "radarr_profile": 4,
                   "radarr_folder": "/filmy/pl"}
-        self.assertEqual(self.ask("POST", "/settings", self.form(**fields, radarr_link=browsers.url + "/films/")).status, 303)
+        self.assertEqual(self.save("radarr", **fields, radarr_link=browsers.url + "/films/").status, 303)
         self.assertEqual(config.load()["radarr"]["link"], browsers.url + "/films")
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/radarr").text
         self.assertIn(f'name="radarr_link" value="{browsers.url}/films"', page)
         self.assertIn("Adres do linków (opcjonalnie)", page)
         self.engine.run()
         self.assertEqual(browsers.seen, [])  # only the browser goes there, never the app with its key
         for bad in ("javascript:alert(1)", "http://a/?apikey=1", "http://user:pass@a"):
-            page = self.ask("POST", "/settings", self.form(**fields, radarr_link=bad)).text
+            page = self.save("radarr", **fields, radarr_link=bad).text
             self.assertIn("Radarr: adres do linków musi", page)
             self.assertEqual(config.load()["radarr"]["link"], browsers.url + "/films")
-        self.ask("POST", "/settings", self.form(**fields, radarr_link=""))  # an emptied field: the address from above again
+        self.save("radarr", **fields, radarr_link="")  # an emptied field: the address from above again
         self.assertEqual(config.load()["radarr"]["link"], "")
 
     def test_state_is_refreshed(self):
@@ -2346,11 +2477,15 @@ class ReceiverTest(Base):
         self.login()
 
     def pick(self, guide="receiver", **fields):
+        """The decoder saved on its screen, then the guide chosen on its own. Returns the first answer with errors."""
+        fields.setdefault("enigma2_url", self.box.url.partition("://")[2])
+        decoder = {name: fields.pop(name) for name in list(fields) if name.startswith("enigma2_")}
+        r = self.save("decoder", **{"enigma2_login": "", "enigma2_password": "", **decoder})
+        if r.status != 303:
+            return r
         fields.setdefault("epg_url", self.tv.url + "/tv.xml")
         fields.setdefault("channel", config.load()["channels"])
-        fields.setdefault("enigma2_url", self.box.url.partition("://")[2])
-        return self.ask("POST", "/settings", self.form(guide=guide, enigma2_login=fields.pop("enigma2_login", ""),
-                                                        enigma2_password=fields.pop("enigma2_password", ""), **fields))
+        return self.save("tv", guide=guide, **fields)
 
     def read_again(self):
         config.save_json("epg.json", dict(config.load_json("epg.json", {}), checked=0))
@@ -2466,16 +2601,16 @@ class ReceiverTest(Base):
         self.assertEqual({(method, "epg" in path) for method, path, _ in self.box.seen}, {("GET", False)})
 
     def test_settings_of_the_receiver(self):
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/tv").text
         self.assertRegex(page, r'name="guide" value="receiver"[^>]*>')
         self.assertIn("Dekoder (Enigma2)", page)
         r = self.pick(enigma2_url="")
         self.assertIn("Dekoder: podaj adres.", r.text)
         self.assertEqual(config.load()["guide"], "")
         self.assertEqual(self.pick(enigma2_login="root", enigma2_password="tajne-haslo").status, 303)
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/tv").text
         self.assertRegex(page, r'value="receiver" id="receiver" checked>')
-        self.assertNotIn("tajne-haslo", page)
+        self.assertNotIn("tajne-haslo", page + self.ask("GET", "/settings/decoder").text)
         r = self.pick(enigma2_url="192.0.2.7", enigma2_login="root")
         self.assertIn("po zmianie adresu wpisz hasło jeszcze raz", r.text)
         self.assertEqual(config.load()["enigma2"]["url"], self.box.url.partition("://")[2])
@@ -2559,7 +2694,7 @@ class ServerGuideTest(Base):
     def pick(self, guide, **fields):
         fields.setdefault("epg_url", self.tv.url + "/tv.xml")
         fields.setdefault("channel", config.load()["channels"])
-        return self.ask("POST", "/settings", self.form(guide=guide, **fields))
+        return self.save("tv", guide=guide, **fields)
 
     def read_again(self):
         config.save_json("epg.json", dict(config.load_json("epg.json", {}), checked=0))
@@ -2658,7 +2793,7 @@ class ServerGuideTest(Base):
         self.assertIn("1 wybrany kanał zniknął z programu TV: TVP 2.", " ".join(self.read_again()["errors"]))
         self.assertEqual(self.titles("TVP 2"), ["Stary z Plexa"])
         self.assertIn("1 zaznaczonego kanału nie ma w tym programie TV, więc jest pomijany: TVP 2.",
-                      self.ask("GET", "/settings").text)
+                      self.ask("GET", "/settings/tv").text)
 
     def shrink(self):
         """Plex with the first channel of the lineup only. Returns how to put it back."""
@@ -2672,12 +2807,12 @@ class ServerGuideTest(Base):
         self.assertEqual(self.engine.run()["errors"], [])
         self.assertEqual(self.read_again()["errors"], [])
         self.assertEqual(config.load()["channels"], ["tvp1.pl", "tvp2.pl"])  # the tick stays
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/tv").text
         self.assertIn('id="lacking"><p class="note">1 zaznaczonego kanału nie ma w tym programie TV, więc jest pomijany: TVP 2.', page)
         self.assertRegex(page, r'value="tvp2\.pl" checked')
         self.pick("own")
         self.assertEqual(self.engine.run()["errors"], [])
-        self.assertNotIn('id="lacking"', self.ask("GET", "/settings").text)
+        self.assertNotIn('id="lacking"', self.ask("GET", "/settings/tv").text)
 
     def test_a_channel_that_disappears_is_told_until_unticked_or_back(self):
         self.pick("plex")
@@ -2742,13 +2877,13 @@ class ServerGuideTest(Base):
 
     def test_untick_the_missing_ones_when_the_guide_is_picked(self):
         self.shrink()
-        before = self.ask("GET", "/settings").text
+        before = self.ask("GET", "/settings/tv").text
         self.assertRegex(before, r'id="gone"[^>]* hidden>')
         self.assertRegex(before, r'name="gone" value="drop" data-hint="[^"]+" checked disabled')
         self.pick("plex", gone="drop", lacked=["tvp2.pl"])
         self.assertEqual(config.load()["channels"], ["tvp1.pl"])
         self.assertEqual(self.engine.run()["errors"], [])
-        self.assertNotIn('id="lacking"', self.ask("GET", "/settings").text)
+        self.assertNotIn('id="lacking"', self.ask("GET", "/settings/tv").text)
         self.pick("own")  # the guide left has all its ticks back
         self.assertEqual(config.load()["channels"], ["tvp1.pl", "tvp2.pl"])
 
@@ -2780,7 +2915,7 @@ class ServerGuideTest(Base):
         self.shrink()
         self.pick("plex")
         self.engine.run()
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/tv").text
         self.assertIn('<button class="btn sm" form="untick">Odznacz brakujące</button>', page)
         self.assertIn('<form id="untick" method="post" action="/untick" hidden>', page)
         before = config.load()
@@ -2789,14 +2924,14 @@ class ServerGuideTest(Base):
         self.assertEqual(config.load(), before)
         self.token = token
         r = self.ask("POST", "/untick", {"token": self.token})
-        self.assertEqual((r.status, r.getheader("Location")), (303, "/settings#guide"))
+        self.assertEqual((r.status, r.getheader("Location")), (303, "/settings/tv"))
         self.assertEqual(config.load(), dict(before, channels=["tvp1.pl"]))  # nothing else changes
-        self.assertNotIn('id="lacking"', self.ask("GET", "/settings").text)
+        self.assertNotIn('id="lacking"', self.ask("GET", "/settings/tv").text)
         config.save(before)
         self.ask("POST", "/untick", {"token": self.token, "channel": ["tvp2.pl"]})  # all of the list would go
         self.assertEqual(config.load(), before)
         config.save(dict(before, channels=["tvp2.pl"]))
-        self.assertNotIn('form="untick"', self.ask("GET", "/settings").text)
+        self.assertNotIn('form="untick"', self.ask("GET", "/settings/tv").text)
         config.save(before)
         self.ask("POST", "/untick", {"token": self.token, "channel": ["tvp1.pl", "tvp2.pl", "new"]})
         self.assertEqual(config.load()["channels"], ["tvp1.pl", "new"])  # a tick not saved yet stays
@@ -2804,13 +2939,13 @@ class ServerGuideTest(Base):
     def test_the_message_about_a_channel_that_disappeared_links_to_unticking(self):
         self.pick("plex")
         self.engine.run()
-        self.assertNotIn("/settings#lacking", self.ask("GET", "/").text)
+        self.assertNotIn("/settings/tv#lacking", self.ask("GET", "/").text)
         self.shrink()
         self.read_again()
-        self.assertIn('<a href="/settings#lacking">Odznacz brakujące</a>', self.ask("GET", "/").text)
+        self.assertIn('<a href="/settings/tv#lacking">Odznacz brakujące</a>', self.ask("GET", "/").text)
         self.ask("POST", "/untick", {"token": self.token})
         self.assertEqual(self.engine.run()["errors"], [])
-        self.assertNotIn("/settings#lacking", self.ask("GET", "/").text)
+        self.assertNotIn("/settings/tv#lacking", self.ask("GET", "/").text)
 
     def test_without_a_guide_there(self):
         self.pick("plex")
@@ -2828,15 +2963,23 @@ class ServerGuideTest(Base):
         self.assertIn("Jellyfin nie ma kanałów TV", self.engine.run()["errors"][0])
 
     def test_settings_of_a_server_guide(self):
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/tv").text
         for kind in ("plex", "jellyfin"):
             self.assertRegex(page, rf'name="guide" value="{kind}"[^>]*>')
-        r = self.pick("plex", plex_url="", plex_on=None, plex_lib=None)
-        self.assertIn("Plex: żeby brać stąd program TV", r.text)
+        saved = config.load()["plex"]["key"]
+        self.change(plex_key="")
+        r = self.pick("plex")
+        self.assertIn("Plex: aby brać z niego program TV", r.text)
         self.assertEqual(config.load()["guide"], "")
-        self.assertEqual(self.pick("plex", plex_on=None).status, 303)  # rows off, the guide all the same
+        self.change(plex_key=saved)
+        self.assertEqual(self.save("plex", plex_on=None).status, 303)  # rows off, the guide all the same
+        self.assertEqual(self.pick("plex").status, 303)
         self.engine.run()
-        self.assertRegex(self.ask("GET", "/settings").text, r'value="plex" checked>')
+        self.assertRegex(self.ask("GET", "/settings/tv").text, r'value="plex" checked>')
+        before = config.load()
+        r = self.save("plex", plex_url="", plex_on=None, plex_lib=None)  # the guide would be left without its server
+        self.assertIn("Plex: z tego serwera bierze się program TV", r.text)
+        self.assertEqual(config.load(), before)
         self.pick("own")
         cfg = config.load()
         self.assertEqual(cfg["guide"], "")
@@ -2934,12 +3077,15 @@ class LanguageTest(Base):
         pages = [self.ask("GET", "/").text]  # the sign-in page
         self.login()
         today = date.today().isoformat()
-        for path in ("/", "/missing", "/missing?order=rating", "/settings", "/setup", "/setup?step=guide", "/then",
-                     f"/then?ch=K0&day={today}&at=23:59", "/?hidden=x",
+        screens = [f"/settings/{topic}" for topic in prefs.SCREENS]
+        for path in ("/", "/missing", "/missing?order=rating", "/settings", *screens, "/setup", "/setup?step=guide", "/then",
+                     f"/then?ch=K0&day={today}&at=23:59", "/?hidden=x", "/program", "/program?q=a", "/program?q=zzz", "/mine",
                      "/setup?step=channels", "/setup?step=radarr", "/setup?step=done", "/nothing-here", "/manifest.webmanifest"):
             pages.append(self.ask("GET", path).text)
-        pages.append(self.ask("POST", "/settings", self.form(plex_url="x", radarr_url="x", epg_url="x",
-                                                             channel=None, days="x")).text)
+        bad = dict(plex_url="x", jellyfin_url="x", radarr_url="x", enigma2_url="a b", epg_url="x", channel=None, days="x")
+        pages += [self.save(topic, **bad).text for topic in prefs.SAVERS]
+        pages.append(self.ask("POST", "/settings", self.form()).text)
+        pages.append(self.ask("GET", "/settings/tv?saved=1").text)
         self.assertIn("Now on TV", pages[1])
         self.assertIn('<html lang="en">', pages[1])
         parts = lambda texts: {part.strip(" .,:;()") for text in texts for part in re.split(r"\{\w+\}", text)}
@@ -2963,8 +3109,8 @@ class LanguageTest(Base):
         cfg = config.load()
         rows = {f"row_{key}_{part}": value for key in config.ROWS[:4]
                 for part, value in (("on", 1), ("name", config.row_name(cfg, key)))}
-        r = self.ask("POST", "/settings", self.form(language="en", epg_url=cfg["epg_url"], channel=cfg["channels"], **rows))
-        self.assertEqual(r.status, 303)
+        self.assertEqual(self.save("collections", **rows).status, 303)
+        self.assertEqual(self.save("view", language="en").status, 303)
         cfg = config.load()
         self.assertEqual((cfg["language"], cfg["rows"]["now"]["name"], cfg["rows"]["today"]["name"]), ("en", "", "Moje dzisiejsze"))
         self.engine.run()
@@ -2996,19 +3142,19 @@ class LanguageTest(Base):
         cfg = config.load()
         self.assertEqual((cfg["language"], cfg["epg_url"], cfg["channels"]), ("en", "", []))
         self.assertIn("No TV guide yet", self.engine.run()["errors"][0])
-        self.assertIn("Choose a TV guide or type your own link", self.ask("GET", "/settings").text)
-        form = {"token": self.token, "epg_url": self.tv.url, "day_start": 5, "interval_min": 5, "days": 3}
-        self.assertEqual(self.ask("POST", "/settings", form).status, 303)  # no channels to choose from yet
+        self.assertIn("Choose a TV guide or type your own link", self.ask("GET", "/settings/tv").text)
+        form = {"token": self.token, "shown": "channels", "epg_url": self.tv.url, "day_start": 5, "interval_min": 5}
+        self.assertEqual(self.ask("POST", "/settings/tv", form).status, 303)  # no channels to choose from yet
         self.assertIn("No channels selected", self.engine.run()["errors"][0])
-        self.assertIn('name="channel" value="K0"', self.ask("GET", "/settings").text)
-        self.assertIn("Choose at least one channel.", self.ask("POST", "/settings", form).text)
+        self.assertIn('name="channel" value="K0"', self.ask("GET", "/settings/tv").text)
+        self.assertIn("Choose at least one channel.", self.ask("POST", "/settings/tv", form).text)
 
     def test_ready_guides_by_country(self):
         self.login()
         picked = lambda page: re.findall(r'name="guide" value="([^"]*)"[^>]* checked>', page)
         chosen = lambda page: re.findall(r'<option value="([A-Z]*)" selected>', page)
         field = lambda page: re.search(r'name="epg_url" value="([^"]*)"', page)[1]
-        page = self.ask("GET", "/settings").text  # an address of one's own
+        page = self.ask("GET", "/settings/tv").text  # an address of one's own
         self.assertEqual((picked(page), chosen(page)[:1], field(page)), (["own"], ["PL"], config.load()["epg_url"]))
         for code, name, items in guides.COUNTRIES:
             self.assertIn(f'data-country="{code}"', page)
@@ -3019,24 +3165,24 @@ class LanguageTest(Base):
         self.assertIn("8 minionych dni", page)
         french = "https://xmltvfr.fr/xmltv/xmltv.xz"  # listed under more than one country
         for country, expected in (("BE", "BE"), ("", "BE"), ("PL", "FR")):
-            form = self.form(guide=french, guide_country=country, epg_url="https://typed.example/other.xml")
+            form = self.form(shown="channels", guide=french, guide_country=country, epg_url="https://typed.example/other.xml")
             if not country:
                 del form["guide_country"]  # the saved one stays
-            self.assertEqual(self.ask("POST", "/settings", form).status, 303)
+            self.assertEqual(self.ask("POST", "/settings/tv", form).status, 303)
             cfg = config.load()
             self.assertEqual((cfg["epg_url"], cfg["guide_country"], cfg["channels"]), (french, expected, ["K0", "K1"]))
         config.save(dict(config.load(), guide_country="BE"))
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/tv").text
         self.assertEqual((picked(page), chosen(page), field(page)), ([french], ["BE"], ""))
         self.assertIn("jeszcze nie jest pobrana", page)  # not downloaded yet: no list of another guide
         for typed, country in (("https://epg.ovh/plar.gz", "PL"), ("https://example.org/tv.xml", "")):
-            form = self.form(guide="own", guide_country="BE", epg_url=typed)
-            self.assertEqual(self.ask("POST", "/settings", form).status, 303)
+            form = self.form(shown="channels", guide="own", guide_country="BE", epg_url=typed)
+            self.assertEqual(self.ask("POST", "/settings/tv", form).status, 303)
             self.assertEqual((config.load()["epg_url"], config.load()["guide_country"]), (typed, country))
-        r = self.ask("POST", "/settings", self.form(guide="own", epg_url=""))
+        r = self.save("tv", guide="own", epg_url="")
         self.assertIn("musi zaczynać się od http", r.text)
         self.assertEqual(config.load()["epg_url"], "https://example.org/tv.xml")
-        r = self.ask("POST", "/settings", self.form(guide=french, guide_country="CH", days="x"))  # a form with an error
+        r = self.save("tv", guide=french, guide_country="CH", interval_min="x")  # a form with an error
         self.assertEqual((picked(r.text), chosen(r.text)), ([french], ["CH"]))
         self.assertIn('id="switched"', r.text)
         self.assertNotRegex(r.text, r'id="switched"[^>]* hidden>')
@@ -3294,12 +3440,12 @@ class SecurityTest(Base):
         self.assertNotIn(b"SEKRETNY", read("epg.json"))
         self.login()
         shown = self.tv.url + "/tv.xml?***"
-        page = self.ask("GET", "/settings").text
+        page = self.ask("GET", "/settings/tv").text
         self.assertNotIn("SEKRETNY", page)
         self.assertIn(f'value="{shown}"', page)
-        self.assertEqual(self.ask("POST", "/settings", self.form(epg_url=shown)).status, 303)  # left as shown
+        self.assertEqual(self.save("tv", epg_url=shown).status, 303)  # left as shown
         self.assertEqual(config.load()["epg_url"], url)
-        r = self.ask("POST", "/settings", self.form(epg_url=shown.replace("tv.xml", "inny.xml")))
+        r = self.save("tv", epg_url=shown.replace("tv.xml", "inny.xml"))
         self.assertIn("cały adres", r.text)
         self.assertEqual(config.load()["epg_url"], url)
         self.assertEqual(web.masked("https://me:haslo@guide.example/a.xml?k=1"), "https://***@guide.example/a.xml?***")

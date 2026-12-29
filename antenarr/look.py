@@ -25,6 +25,9 @@ svg.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-widt
 .nav.on svg{color:var(--a)}
 .nav .count{margin-left:auto;font-size:12px;font-weight:700;background:var(--a-soft);color:var(--a);border-radius:6px;padding:1px 7px}
 .side .foot{margin-top:auto;display:flex;flex-direction:column;gap:8px}
+.side .head{display:flex;align-items:center;gap:8px;padding-bottom:16px}.side .head .brand{padding-bottom:0}.side .head .gear{margin-left:auto}
+.gear{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:9px;border:1px solid var(--line);color:var(--ink);flex:none}
+.gear:hover,.gear.on{color:var(--a);background:var(--a-soft)}.gear svg{width:20px;height:20px}
 .srv{display:flex;align-items:center;gap:9px;background:var(--card);border:1px solid var(--line);border-left:3px solid var(--c);border-radius:9px;padding:8px 11px;font-size:13px}
 .srv span:last-child{color:var(--muted);margin-left:auto;font-size:12px}
 .plex{--c:var(--plex)}.jf{--c:var(--jf)}.rad{--c:var(--rad)}.srv.off{--c:#4a5d62}.srv.bad .dot{background:var(--bad)}.srv.bad span:last-child{color:var(--bad)}
@@ -128,6 +131,9 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
 .act .grow{flex:1}
 .then{margin-bottom:14px}
 h2.then{font-size:17px;margin:20px 0 12px}
+.find{display:flex;gap:8px;max-width:560px;margin-bottom:10px}
+.find input{flex:1;min-width:0}
+.find .btn{flex:none}
 form.then{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:end;gap:12px;max-width:760px;margin-top:12px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:20;display:flex;align-items:center;gap:12px;width:max-content;max-width:calc(100% - 24px);background:var(--card2);border:1px solid var(--a);border-radius:12px;padding:9px 10px 9px 16px;box-shadow:0 10px 30px rgba(0,0,0,.55);font-size:14px}
 .toast span{min-width:0;overflow-wrap:anywhere}
@@ -253,7 +259,48 @@ ul.found{list-style:none;gap:10px}
 .found li{display:flex;gap:10px;align-items:center}.found li svg{color:var(--a)}
 .wizlink{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-bottom:16px}
 .savebar{grid-column:1/-1;position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:14px;align-items:center;padding:14px 0;background:linear-gradient(rgba(6,9,11,0),var(--bg) 35%);z-index:3}
-#account{margin-top:4px}
+
+/* Settings: a short list of topics, then one screen each */
+.topics{display:flex;flex-direction:column;gap:8px;max-width:720px}
+.tlink{display:flex;align-items:center;gap:14px;min-height:64px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:11px 16px;color:var(--ink)}
+.tlink:hover{border-color:#2f4348}
+.tlink>svg{color:var(--a);width:22px;height:22px}
+.tlink>span:not(.go){flex:1;min-width:0;display:flex;flex-direction:column}
+.tlink small{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.tlink small.bad{color:var(--bad);font-weight:600}
+.tlink .go{color:var(--muted);font-size:22px;line-height:1}
+.topics+.wizlink{margin:20px 0 0}
+.set.topic{grid-template-columns:minmax(0,1fr);max-width:720px}
+.back{margin:-10px 0 6px}.back a{display:inline-flex;align-items:center;gap:6px;min-height:40px;font-weight:600;font-size:14px}
+.set.topic+.set.topic{margin-top:16px}
+.how{margin-top:-12px}
+.how summary,.adv>summary,.rowmore summary{cursor:pointer;color:var(--muted);font-weight:600;font-size:13.5px;padding:8px 0}
+.how p{margin:2px 0 8px}
+.adv>.card{margin-top:4px}
+.warn{display:flex;gap:10px;align-items:flex-start;background:rgba(255,194,48,.1);border:1px solid rgba(255,194,48,.35);border-radius:10px;padding:10px 13px;font-size:13.5px}
+.warn svg{color:var(--rad);margin-top:1px}
+.row .switch{font-size:15px}
+.rowmore summary{padding:4px 0}
+.rowmore input[type=text]{margin:4px 0 8px}
+.hides>span{display:flex;flex-direction:column}
+.hides small{display:none;font-size:12px;font-weight:400;color:var(--muted)}
+.hides:has(input:not(:checked)) small{display:block}
+/* the channels: on their own screen with a script, in the card without one */
+.picker{display:flex;flex-direction:column;gap:10px}
+.only,.pickfoot{display:none}
+.js .picker{display:none}
+.js .picker.open{display:flex;position:fixed;inset:0;z-index:30;background:var(--bg);padding:14px max(14px,calc((100% - 900px)/2)) calc(10px + env(safe-area-inset-bottom))}
+.picker.open h2{font-size:19px}
+.picker.open .channels{flex:1;min-height:0;max-height:none;align-content:start}
+.js .only{display:inline-flex;align-self:flex-start}
+.js .pickfoot{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pickfoot .btn{min-width:150px;min-height:46px}
+body.locked{overflow:hidden}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:20px;width:min(340px,calc(100% - 32px))}
+dialog::backdrop{background:rgba(0,0,0,.65)}
+dialog p{font-size:17px;font-weight:700;margin-bottom:14px}
+dialog .act{flex-direction:column;align-items:stretch}
+dialog .btn{min-height:44px}
 
 /* Messages and states */
 .banner,.err{display:flex;align-items:center;gap:11px;border-radius:10px;padding:11px 14px;margin-bottom:14px;font-size:14px;flex-wrap:wrap}
@@ -285,6 +332,7 @@ ul.found{list-style:none;gap:10px}
 @media (max-width:760px){
   .side{position:static;width:auto;flex-direction:row;align-items:center;border-right:0;border-bottom:1px solid var(--line);padding:11px 14px}
   .side .brand{padding:0;font-size:17px}.side .brand img{width:30px;height:30px}
+  .side .head{flex:1;padding:0}
   .side nav,.side .foot{display:none}
   .tabs{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;left:0;right:0;bottom:0;background:var(--side);border-top:1px solid var(--line);z-index:10;padding:4px 6px calc(4px + env(safe-area-inset-bottom))}
   .tabs a{display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 2px;border-radius:9px;font-size:11.5px;font-weight:600;color:var(--muted)}
@@ -356,10 +404,18 @@ SPRITE = """<svg class="sprite" aria-hidden="true">
 # One script for every language: its texts come from data- attributes.
 JS = r"""
 const all=s=>document.querySelectorAll(s),opened=Date.now(),q=document.getElementById('search'),words=document.body.dataset;
-// channel search
+const ticked=document.getElementById('only'),picker=document.getElementById('picker');
+document.body.classList.add('js');
+// how many channels are ticked in the list that is shown
+const count=()=>{const n=all('.channels:not([hidden]) input:checked').length;
+for(const s of all('[data-count]'))s.textContent=s.dataset.count.replace('{}',n)};
+if(picker)picker.addEventListener('change',count);
+// channel search, and "Only selected"
 if(q){q.oninput=()=>{const t=q.value.trim().toLowerCase();let n=0;
-for(const l of all('.channels:not([hidden]) label'))n+=!(l.hidden=!l.textContent.toLowerCase().includes(t));
+for(const l of all('.channels:not([hidden]) label'))n+=!(l.hidden=!l.textContent.toLowerCase().includes(t)
+||!!(ticked&&ticked.checked)&&!l.querySelector('input').checked);
 document.getElementById('none').hidden=n>0};
+if(ticked)ticked.onchange=q.oninput;
 q.onkeydown=ev=>{if(ev.key==='Enter')ev.preventDefault()}}
 const hide=(name,value)=>{const i=document.createElement('input');i.type='hidden';i.name=name;i.value=value;return i};
 // "Untick the missing ones" keeps the ticks as the list has them now
@@ -377,7 +433,7 @@ let asked=0,fresh=null;
 // the form shows and sends one of two channel lists: the present one, or an unticked one of the new guide
 const swap=on=>{for(const [l,off] of [[list,on],[fresh,!on]])if(l){l.hidden=off;
 for(const i of l.querySelectorAll('input'))i.disabled=off}
-if(q){q.oninput();q.placeholder=q.placeholder.replace(/\d+/,(on?fresh:list).childElementCount)}};
+if(q){q.oninput();q.placeholder=q.placeholder.replace(/\d+/,(on?fresh:list).childElementCount)}count()};
 const radios=()=>choice.querySelectorAll('input[type=radio]'),hint=()=>choice.querySelector('p');
 const act=()=>{const r=choice.querySelector('input[type=radio]:checked');
 hint().textContent=r.dataset.hint;hint().classList.remove('bad');swap(r.value==='fresh')};
@@ -403,7 +459,7 @@ if(bring&&!r.ok)warn.scrollIntoView({block:'nearest'})}}
 catch{if(n===asked)note.textContent=warn.dataset.failed}
 if(n===asked)save.disabled=false};
 // ask: not while a link is being typed; bring: scroll to a warning, which can be off the screen
-const check=(ask,bring)=>{const v=picked(),box=v==='receiver';document.getElementById('box').hidden=!box;
+const check=(ask,bring)=>{const v=picked(),box=v==='receiver',fields=document.getElementById('box');if(fields)fields.hidden=!box;
 document.getElementById('link').hidden=box||v==='plex'||v==='jellyfin';
 if(!warn)return;const n=++asked,d=warn.dataset;
 warn.hidden=!v||v===d.saved&&!(v==='own'&&link.value!==d.link);
@@ -421,6 +477,40 @@ ev.preventDefault();hint().classList.add('bad');warn.scrollIntoView({block:'cent
 country.onchange=show;show();check(true);
 for(const r of all('input[name=guide]'))r.onchange=()=>check(true,true);
 link.oninput=()=>{document.getElementById('own').checked=true;check()};link.onchange=()=>check(true)}
+// a Settings screen: the channels over the whole screen, and leaving with changes asks first
+const form=document.querySelector('form[data-guard]');
+if(form){const leave=document.getElementById('leave'),save=form.querySelector('.savebar .btn'),
+up=document.querySelector('.back a').getAttribute('href');
+let dirty=form.hasAttribute('data-dirty'),armed=false,pending=null,way=null;
+const listed=()=>!!picker&&picker.classList.contains('open');
+const openList=on=>{picker.classList.toggle('open',on);document.body.classList.toggle('locked',on)};
+// with changes, one more step of history: "back" then lands on this screen and can ask
+const arm=()=>{if(dirty&&!armed&&!listed()){history.pushState({guard:1},'');armed=true}};
+const run=()=>{const f=pending;pending=null;if(f)f()};
+const unarm=then=>{if(!armed)return then();armed=false;pending=then;history.back();setTimeout(run,700)};
+const ask=(then,go)=>{way={then,go};if(!leave.open)leave.showModal()};
+if(location.hash==='#channels')history.replaceState(null,'',location.pathname+location.search);
+for(const a of all('[data-open]'))a.onclick=ev=>{ev.preventDefault();history.pushState({list:1},'','#channels');openList(true)};
+for(const a of all('[data-close]'))a.onclick=ev=>{ev.preventDefault();history.back()};
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&listed())history.back()});
+const changed=ev=>{if(ev.target!==q&&ev.target!==ticked){dirty=true;arm()}};
+form.addEventListener('input',changed);form.addEventListener('change',changed);form.addEventListener('click',arm);
+addEventListener('popstate',()=>{if(pending)return run();const s=history.state||{};
+if(picker&&!!s.list!==listed()){openList(!!s.list);if(!s.list)arm();return}
+if(armed&&!s.guard&&!s.list){armed=false;if(dirty)ask(up,()=>history.back())}});
+leave.onclick=ev=>{const what=ev.target.dataset.do;if(!what||!way)return;leave.close();
+if(what==='save'&&!save.disabled){form.elements.then.value=way.then;form.requestSubmit()}
+else if(what==='drop'){const go=way.go;dirty=false;unarm(go)}else arm()};
+leave.addEventListener('cancel',()=>setTimeout(arm));
+document.addEventListener('click',ev=>{const a=ev.target.closest('a[href]');
+if(!dirty||!a||ev.defaultPrevented||a.target||ev.button||ev.metaKey||ev.ctrlKey||ev.shiftKey||a.getAttribute('href')[0]==='#')return;
+ev.preventDefault();ask(a.pathname+a.hash,()=>location.href=a.href)});
+// another form of the page (untick, restore, sign out) would leave the changes behind
+document.addEventListener('submit',ev=>{const other=ev.target;if(other===form||!dirty)return;
+ev.preventDefault();ev.stopImmediatePropagation();ask('',()=>other.submit())},true);
+form.addEventListener('submit',ev=>{if(ev.defaultPrevented)return;
+if(armed){ev.preventDefault();unarm(()=>form.requestSubmit());return}dirty=false});
+addEventListener('beforeunload',ev=>{if(dirty){ev.preventDefault();ev.returnValue=''}})}
 // a poster did not load: the other server, then the backing with the title
 for(const i of all('.poster img')){const next=()=>{const u=i.dataset.next;if(u){delete i.dataset.next;i.src=u}else i.remove()};
 i.addEventListener('error',next);if(i.complete&&!i.naturalWidth)next()}

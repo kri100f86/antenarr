@@ -2,7 +2,7 @@
 import re
 
 import test_antenarr as base
-from antenarr import config
+from antenarr import config, prefs
 
 
 setUpModule, tearDownModule = base.setUpModule, base.tearDownModule  # its own temporary state directory
@@ -13,8 +13,9 @@ class ScopeTest(base.Base):
         self.plex.dvrs = 1
         self.engine.run()
         self.login()
+        screens = [f"/settings/{topic}" for topic in prefs.SCREENS]
         pages = "".join(re.sub(r"(?s)<(style|script|svg)\b.*?</\1>", "", self.ask("GET", path).text)
-                        for path in ("/", "/missing", "/settings", "/setup", "/setup?step=guide",
+                        for path in ("/", "/program", "/program?q=a", "/missing", "/mine", "/settings", *screens, "/setup", "/setup?step=guide",
                                      "/setup?step=channels", "/setup?step=radarr", "/setup?step=done"))
         self.assertIn("Nieobecny", pages)  # the missing film is listed
         self.assertIn('name="radarr_on"', pages)
@@ -28,8 +29,7 @@ class ScopeTest(base.Base):
         cfg["home"]["extra"] = False
         config.save(cfg)
         self.login()
-        form = self.form(home_shown=1, home=["today"], channel=["K0", "K1", "K2"])
-        self.assertEqual(self.ask("POST", "/settings", form).status, 303)
+        self.assertEqual(self.save("view", home_shown=1, home=["today"]).status, 303)
         cfg = config.load()
         self.assertEqual((cfg["extra"], cfg["home"]["extra"], cfg["home"]["today"], cfg["home"]["tiles"]),
                          ({"on": True}, False, True, False))

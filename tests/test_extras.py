@@ -3,7 +3,7 @@ import re, time, unittest, urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
 import test_antenarr as base
-from antenarr import config, unwanted, web
+from antenarr import config, program, unwanted, web
 from antenarr.match import same_film
 
 
@@ -50,6 +50,79 @@ class Base(base.Base):
         self.engine.run()
 
 
+class EveningsTest(unittest.TestCase):
+    DAY = datetime(2026, 3, 10).timestamp()
+
+    def film(self, title, hours, long=2):
+        start = self.DAY + hours * 3600
+        return {"title": title, "year": 2000, "start": start, "stop": start + long * 3600}
+
+    def titles(self, films):
+        return [f["title"] for f in films]
+
+    def test_this_evening_and_tomorrow(self):
+        films = [self.film("noon", 12), self.film("early", 19), self.film("eight", 20), self.film("night", 24.5),
+                 self.film("morning after", 34), self.film("next evening", 44), self.film("two days on", 68),
+                 self.film("eight", 22)]
+        tonight, tomorrow = program.evenings(films, self.DAY + 18 * 3600, 5)
+        self.assertEqual(self.titles(tonight), ["eight", "night"])  # a film is named once, the night belongs to the day
+        self.assertEqual(self.titles(tomorrow), ["morning after", "next evening"])
+        tonight, _ = program.evenings(films, self.DAY + 22.5 * 3600, 5)  # the 20:00 one is over
+        self.assertEqual(self.titles(tonight), ["eight", "night"])
+        self.assertEqual(tonight[0]["start"], self.DAY + 22 * 3600)
+
+    def test_search_coming_first_then_what_was_on(self):
+        films = [self.film("Old one", 1), self.film("Older one", -30), self.film("Next one", 30), self.film("Soon one", 20),
+                 self.film("Other", 21), self.film("Soon one", 40)]
+        found = program.search(films, "one", self.DAY + 10 * 3600)
+        self.assertEqual(self.titles(found), ["Soon one", "Next one", "Old one", "Older one"])
+
+
+class ProgramTest(Base):
+    def main(self, path="/program"):
+        return self.ask("GET", path).text.partition("<main")[2]
+
+    def test_menu_gear_and_mine(self):
+        page = self.ask("GET", "/").text
+        for link in ('href="/program"', 'href="/missing"', 'href="/mine"'):
+            self.assertIn(link, page)
+        self.assertRegex(page, r'<a class="gear[^"]*" href="/settings"')
+        self.assertRegex(self.ask("GET", "/settings").text, r'<a class="gear on')
+        self.assertIn("<title>Program · Antenarr</title>", self.ask("GET", "/program").text)
+        r = self.ask("GET", "/thanks")
+        self.assertEqual((r.status, r.getheader("Location")), (303, "/mine"))
+        self.assertIn("Dzięki Antenarr", self.main("/mine"))
+
+    def test_both_days_and_the_way_to_what_was_on(self):
+        page = self.main()
+        for text in ('id="tonight"', 'id="tomorrow"', "Wieczorem", "Jutro", 'href="/then"', 'action="/program"'):
+            self.assertIn(text, page)
+
+    def test_search_opens_the_owned_and_names_the_missing(self):
+        page = self.main("/program?q=pierwszy")
+        self.assertIn("Pierwszy Film", page)
+        self.assertIn('class="open', page)
+        self.assertNotIn("Nieobecny", page)
+        page = self.main("/program?q=NIEOBECNY")
+        self.assertIn("Nieobecny", page)
+        self.assertNotIn('class="open', page)
+        self.assertIn("Nie ma takiego filmu w programie", self.main("/program?q=zzz"))
+        self.assertIn('value="&lt;b&gt;"', self.main("/program?q=" + urllib.parse.quote("<b>")))
+
+    def test_hiding_comes_back_to_the_search(self):
+        r = self.post("/hide", film=FIRST, q="pierwszy", **{"from": "program"})
+        where = r.getheader("Location")
+        self.assertEqual((r.status, where), (303, "/program?" + urllib.parse.urlencode({"q": "pierwszy", "hidden": FIRST})))
+        page = self.main(where)
+        self.assertIn("Ukryto: Pierwszy Film", page)
+        self.assertNotIn('class="open', page)
+        self.assertIn("Tu są tylko ukryte filmy", page)  # not "no such film"
+        self.assertNotIn("Nie ma takiego filmu", page)
+        r = self.post("/unhide", film=FIRST, q="pierwszy", **{"from": "program"})
+        self.assertEqual(r.getheader("Location"), "/program?q=pierwszy")
+        self.assertIn('class="open', self.main("/program?q=pierwszy"))
+
+
 class HideTest(Base):
     def test_hidden_from_the_lists_the_rows_and_back(self):
         self.assertIn("Pierwszy Film", self.cards())
@@ -82,13 +155,13 @@ class HideTest(Base):
         self.assertIn("Ukryto: Nieobecny", page)
         self.assertIn("Tu są tylko ukryte filmy", page)
         self.assertNotIn('<span class="count">', page)
-        settings = self.ask("GET", "/settings").text
+        settings = self.ask("GET", "/settings/view").text
         self.assertIn("Nieobecny (2011)", settings)
         self.assertIn(">Przywróć<", settings)
         r = self.post("/unhide", film=MISSING, **{"from": "settings"})
-        self.assertEqual(r.getheader("Location"), "/settings#unwanted")
+        self.assertEqual(r.getheader("Location"), "/settings/view#unwanted")
         self.assertEqual(self.cards("/missing"), ["Nieobecny"])
-        self.assertIn("Nic nie jest ukryte", self.ask("GET", "/settings").text)
+        self.assertIn("Nic nie jest ukryte", self.ask("GET", "/settings/view").text)
 
     def test_later_broadcasts_on_other_channels(self):
         self.post("/hide", film=MISSING, **{"from": "missing"})
@@ -152,7 +225,7 @@ class WhatWasOnTest(Base):
         return self.ask("GET", "/then?" + urllib.parse.urlencode({"ch": channel, "day": day, "at": at})).text
 
     def test_the_film_of_that_hour(self):
-        self.assertIn('href="/then"', self.ask("GET", "/").text)
+        self.assertIn('href="/then"', self.ask("GET", "/program").text)
         form = self.ask("GET", "/then").text
         self.assertIn('<select name="ch">', form)
         self.assertNotIn("Wtedy leciał<", form)
