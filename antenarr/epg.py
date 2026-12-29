@@ -61,11 +61,19 @@ def film_programme(el, kind):
             and el.find("credits/director") is not None and bool(el.findtext("date")))
 
 
+def source(url):
+    return hashlib.sha256(url.encode()).hexdigest()  # the address can carry a token: it is not copied to other files
+
+
+def current(url):
+    """Whether the downloaded guide file is the one of this address."""
+    return bool(url) and config.load_json("epg.json", {}).get("source") == source(url) and os.path.exists(config.path("epg.gz"))
+
+
 def download(url):
     """Downloads the guide at most once in 3 hours, with an ETag. True when a new version arrived."""
     meta = config.load_json("epg.json", {})
-    source = hashlib.sha256(url.encode()).hexdigest()  # the address can carry a token: it is not copied here
-    have = meta.get("source") == source and os.path.exists(config.path("epg.gz"))
+    have = current(url)
     if have and time.time() - meta.get("checked", 0) < 3 * 3600:
         return False
     req = urllib.request.Request(url, headers={"User-Agent": "antenarr/1.0"})
@@ -90,7 +98,7 @@ def download(url):
     if not collections.deque(elements(tmp, "programme"), maxlen=1):
         raise ValueError(i18n.t("the file has no TV guide in it"))
     os.replace(tmp, config.path("epg.gz"))
-    config.save_json("epg.json", {"source": source, "checked": time.time(), "etag": etag})
+    config.save_json("epg.json", {"source": source(url), "checked": time.time(), "etag": etag})
     return True
 
 
@@ -245,6 +253,12 @@ def channels():
     return list(names())
 
 
+def missing(url, selected):
+    """Selected channels that the guide of this address does not have. None while it is not downloaded."""
+    known = names() if current(url) else {}
+    return [c for c in selected if known and c not in known]
+
+
 def shown(selected):
     """Names of the selected channels, as the films have them. Only what the last pass read: the panel cannot wait."""
     data = config.load_json("channels.json", {}).get("data")
@@ -260,6 +274,11 @@ def _icons(selected):
             if len(out) == len(selected):  # channels come first in the file, no need to read on
                 break
     return out
+
+
+def every_icon():
+    """Logo addresses of all channels of the guide file."""
+    return _icons(set(names()))
 
 
 def icons(selected):
@@ -314,6 +333,11 @@ def _parse(selected):
         if len(out) > MAX_FILMS:
             too_big()
     return [film for _, _, film in sorted(out, key=lambda x: x[:2])]
+
+
+def ended(selected, now):
+    """Films of these channels that are over. Past the cache, which holds the films of the chosen channels."""
+    return [f for f in _parse(selected) if f["stop"] <= now] if _version() else []
 
 
 def films(selected):

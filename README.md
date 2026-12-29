@@ -6,6 +6,8 @@
 
 <p align="center"><strong>The ads just hijacked your film? Your own copy is waiting in Plex or Jellyfin.</strong></p>
 
+> **This is a trial version (branch `beta`).** It adds a choice of ready TV guides by country and the TV guide of an Enigma2 receiver, and it may still change. To try it, get this branch: `git clone -b beta https://github.com/kri100f86/antenarr.git`, then follow [Installation](#installation).
+
 **Scene one.** You are watching a film on TV. Right at the good part: ads. You open Plex or Jellyfin and there it is, in the **Now on TV** row, ready to play. No hunting through a thousand titles.
 
 **Scene two.** It was late and you never saw how it ended. Next day you open Plex or Jellyfin and the films that were on TV are already lined up: **today**, **yesterday**, **two days ago**. Pick yours and watch the rest.
@@ -53,24 +55,24 @@ All films, channels and posters here are made up (sample data).
 - **Radarr** (optional, off by default): an "Add to Radarr" button next to missing films, plus the state of the film in Radarr and, for a film that is already there, a "Show in Radarr" button that opens its page in a new tab. Nothing is added by itself, and when several films match, you pick the right one. Films you have under a different title are recognised by their TMDB number and shown in the rows.
 - **Home page:** in Settings you tick what the panel's front page shows: number tiles and each row. This changes only the Antenarr view, never the collections in Plex and Jellyfin.
 - **Channels, rows and their names, number of days, refresh interval:** all set in the panel.
-- **TV guide:** any XMLTV address, a plain file or packed (`.gz`, `.xz`, `.zip`). In Polish the default is [EPG.ovh](https://epg.ovh); in other languages you enter the address of your own guide. See [Tested TV guides](#tested-tv-guides).
+- **TV guide:** in **Settings** choose your country and one of the ready free guides, or give your own link: any XMLTV address, a plain file or packed (`.gz`, `.xz`, `.zip`). In Polish the default is [EPG.ovh](https://epg.ovh). Each guide names channels its own way, so after a change check the ticked channels: the panel tells you which of them the new guide lacks. See [Tested TV guides](#tested-tv-guides). With an Enigma2 receiver you can take the programme from the receiver instead: see [The guide of your receiver](#the-guide-of-your-receiver).
 
 Antenarr needs only Python 3, no extra libraries. It talks to Plex and Jellyfin through their APIs on your local network and never touches your film files.
 
 ## Tested TV guides
 
-Tried on 28 December 2026, each with every channel ticked, on a container with 512 MB of memory and made-up Plex and Jellyfin libraries (memory use stayed under 130 MB). These guides are third-party services with their own terms: Antenarr is not a party to them, so check the terms before you use a guide. Addresses and terms can change.
+The ready guides in **Settings** are the ones below. Tried on 28 December 2026, each with every channel ticked, on a container with 512 MB of memory and made-up Plex and Jellyfin libraries (memory use stayed under 130 MB). These guides are third-party services with their own terms: Antenarr is not a party to them, so check the terms before you use a guide. Addresses and terms can change.
 
 | Country | Address | Films | Logos | Past days | Notes |
 |---|---|---|---|---|---|
 | Poland | `https://epg.ovh/plar.gz` | yes | yes | 8 | the default in Polish |
-| USA | `https://epgshare01.online/epgshare01/epg_ripper_US2.xml.gz` | yes | no | 1 | |
 | USA, Pluto TV only | `https://i.mjh.nz/PlutoTV/us.xml.gz` | yes | no | none | about one day ahead, no directors |
 | United Kingdom | `https://raw.githubusercontent.com/dp247/Freeview-EPG/master/epg.xml` | yes | yes | almost none | no year or director; offered for personal use |
 | United Kingdom | `https://epgshare01.online/epgshare01/epg_ripper_UK1.xml.gz` | yes | no | 1 | no directors |
 | France, free channels | `https://xmltvfr.fr/xmltv/xmltv_tnt.xml.gz` | yes | no | 1 | |
 | France, all channels | `https://xmltvfr.fr/xmltv/xmltv.xz` | yes | no | 1 | |
 | Germany | `https://epgshare01.online/epgshare01/epg_ripper_DE1.xml.gz` | yes | no | none | |
+| Belgium, Switzerland, Canada | `https://xmltvfr.fr/xmltv/xmltv.xz` | yes | no | 1 | their channels in French, in the same file as France, all channels |
 
 The guides from `epg.pw` (USA, United Kingdom, Germany) have no categories, so no film can be recognised in them.
 
@@ -78,15 +80,26 @@ What to expect from a guide:
 
 - **Categories are required.** A film is recognised by its category (in English, French, German or Polish). Entries with a season number are treated as series; a few series without one may still slip in.
 - **Titles.** A film is found when the title in the guide equals its title or original title in your library; year and director are checked when the guide has them. Without a year, a title that several of your films share is skipped. A guide with translated titles can miss films that your library knows only under another title (Radarr helps: it recognises them by TMDB number).
-- **Past days.** The rows for yesterday and earlier show only what the guide still lists.
+- **Past days.** With a guide by link, the rows for yesterday and earlier show only what the guide still lists.
 - **Time zone.** Times are shown in the time zone of the machine Antenarr runs on, and by default the TV day starts at 05:00 there. Set the time zone correctly (Docker uses UTC unless you say otherwise).
+
+## The guide of your receiver
+
+An Enigma2 receiver (with OpenWebif) has its own TV guide. In **Settings**, under **TV guide**, pick **Decoder (Enigma2)**, type the address of the receiver (a login only if it asks for one) and save. Antenarr only reads from the receiver: it sets no timers and changes nothing on it.
+
+- **Channels** are those of the first channel list (bouquet) of the receiver, without radio and internet ones.
+- **Films** are the programmes that the broadcaster marks as film or drama and that last at least an hour. Numbered episodes of series are left out, though a stray one may slip in. Year and director are there only when the broadcaster puts them in the description.
+- **Ahead:** as far as the receiver has its guide, often about a week.
+- **Past days:** the receiver forgets what has been on, so Antenarr remembers it itself. When you switch, the films that are already over are taken from the guide by link you used until then, if it had them; without one, the rows for the past days fill up day by day.
+- **Logos** come from the guide by link you used before, when it had them.
+- **Going back:** pick the previous guide again and save. Your address and the channels you had ticked for it come back.
 
 ## Installation
 
 Pick one of the three ways. Each one needs a copy of this repository:
 
 ```sh
-git clone https://github.com/kri100f86/antenarr.git
+git clone -b beta https://github.com/kri100f86/antenarr.git
 cd antenarr
 ```
 
@@ -158,7 +171,7 @@ To update: `git pull`, then `./proxmox-lxc.sh update 150` (your container number
    | Radarr | `http://ADDRESS:7878`, a path such as `/films` is fine | the API key from Radarr (Settings, General) |
 
 4. Save, tick your film libraries and save again.
-5. In English, also enter the address of your XMLTV TV guide, save, and pick your channels.
+5. Under **TV guide**, choose your country and a ready guide, give your own link, or pick your receiver (in Polish a guide is chosen already). Save, then pick your channels.
 
 After saving the Radarr address and key, also choose a quality profile and folder. "Show in Radarr" opens the address above in your browser; if the browser cannot open it (for example `localhost` or a container name), fill in the optional address for links. Radarr's search checks TV titles one by one, so the first time the list fills up over a dozen minutes or so. Answers are remembered for a week. Ratings and links come from Radarr, with no extra accounts. The panel downloads small posters from `image.tmdb.org`, keeps them in its state folder (`tmdb-…` files) and serves them to the browser only after sign-in.
 
@@ -181,7 +194,7 @@ An installation from an earlier, Polish-only version stays in Polish after the u
 - A token or key goes only to the address you typed: a redirect to another computer, port or protocol is not followed. `https://` addresses work too.
 - TV guides and logos often redirect. A redirect to another address is followed only when that address is on the internet, not in your home network.
 - A TV guide address with a key in it (the part after `?`) is shown as `***`. A key that is part of the path itself cannot be told apart and stays visible.
-- Tokens and keys are stored in `config.json` in the state folder (`/var/lib/antenarr`, or the Docker volume), readable only by the service. The panel never shows them.
+- Tokens, keys and the receiver's password are stored in `config.json` in the state folder (`/var/lib/antenarr`, or the Docker volume), readable only by the service. The panel never shows them.
 - The panel fetches posters from your server itself, only for signed-in users, so the token never reaches the browser.
 - After 10 wrong passwords from one address, the panel refuses further attempts for 5 minutes. A sign-in ends after 7 days without a visit, and after 30 days at the latest.
 - If `config.json` gets damaged or loses its password, the panel shows an error instead of asking for a new one. Fix the file or delete it (then you set everything up again).

@@ -2,7 +2,7 @@
 import logging, re, threading, time, traceback
 from datetime import datetime, timedelta
 
-from . import art, config, epg, i18n, logos, radarr
+from . import art, config, epg, i18n, logos, radarr, receiver
 from .match import matcher
 from .servers import KINDS, Gone, reason, scrub
 
@@ -108,14 +108,18 @@ class Engine:
             self.owned = set()
             force, self.reload = self.reload, False
             status = {"at": now, "errors": [], "servers": {}, "rows": {}, "missing": [], "days": cfg["days"]}
-            if not cfg["epg_url"]:
-                return self.keep(status, i18n.t("No TV guide yet: enter the address of an XMLTV file in Settings."))
+            guide = receiver.chosen(cfg)
+            if not guide:
+                return self.keep(status, i18n.t("No TV guide yet: choose one in Settings."))
             try:
-                epg.download(cfg["epg_url"])
+                receiver.download(cfg)
             except Exception as e:
                 status["errors"].append(i18n.t("TV guide unavailable: {error}", error=reason(e)))
             if not cfg["channels"]:
                 return self.keep(status, i18n.t("No channels selected: choose them in Settings."))
+            if gone := epg.missing(guide, cfg["channels"]):  # e.g. another TV guide names them differently
+                status["errors"].append(i18n.n(len(gone), "{count} selected channel is not in the TV guide: check Settings.",
+                                               "{count} selected channels are not in the TV guide: check Settings."))
             films = epg.films(cfg["channels"])
             if not films and epg.channels():
                 return self.keep(status, i18n.t("No films on the selected channels: a film is recognised by its category "

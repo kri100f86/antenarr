@@ -4,12 +4,19 @@ import difflib, re, unicodedata
 from . import i18n
 
 ROMAN = {"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8"}
+QUALITY = {"hd", "fhd", "uhd", "4k", "sd", "hevc"}
 
 
 def norm(text):
     ampersand = " i " if i18n.language() == "pl" else " and "  # as the titles spell it out
     words = re.sub(r"[^\w]+", " ", (text or "").casefold().replace("&", ampersand)).split()
     return " ".join(ROMAN.get(w, w) for w in words)
+
+
+def channel_key(name):
+    """TVP 1 HD, TVP1 and TVP 1 (Online) are the same channel; so are ZOOM and ZOOM TV."""
+    words = [w for w in norm(re.sub(r"\([^)]*\)", " ", name)).split() if w not in QUALITY]
+    return "".join(words[:-1] if words[1:] and words[-1] == "tv" else words)
 
 
 def plain(name):

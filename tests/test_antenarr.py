@@ -11,7 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from antenarr import __main__, art, config, details, directors, epg, i18n, logos, migrate, net, radarr, servers, web  # noqa: E402
+from antenarr import __main__, art, config, details, directors, epg, guides, i18n, logos, migrate, net, radarr, receiver  # noqa: E402
+from antenarr import servers, web  # noqa: E402
 from antenarr.engine import Engine, windows  # noqa: E402
 
 KEY = {"plex": "TAJNY-plex-1", "jellyfin": "TAJNY-jelly-2", "radarr": "TAJNY-radarr-3"}  # ask() checks that none of this reaches the browser
@@ -350,7 +351,7 @@ class Base(unittest.TestCase):
                  ("Pierwszy Film", 1999, noon - day), ("Dawny brak", 1970, noon - 5 * day), ("Świeży brak", 1971, noon - 3 * day + 9000),
                  ("Jutrzejszy", 2020, noon + day)]
         stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y%m%d%H%M%S +0000")
-        self.tv.data = ('<tv><channel id="K0"/>' + "".join(
+        self.tv.data = ('<tv><channel id="K0"/><channel id="K1"/><channel id="K2"/>' + "".join(
             f'<programme channel="K0" start="{stamp(t)}" stop="{stamp(t + 7200)}"><title>{n}</title><date>{y}</date>'
             '<category>film</category></programme>' for n, y, t in shows) + "</tv>").encode()
 
@@ -954,6 +955,19 @@ class EpgTest(Base):
         self.assertIn("kategorii", self.engine.run()["errors"][0])
         self.assertEqual(self.plex.colls, {})
 
+    def test_channels_missing_from_the_guide_are_reported(self):
+        self.tv.data = programme(self.now).replace(b'<channel id="K1"/><channel id="K2"/>', b'<channel id="Nowy"/>')
+        url = config.load()["epg_url"]
+        self.assertEqual(epg.missing(url, ["K0", "K1"]), [])  # nothing downloaded yet
+        self.assertIn("2 wybranych kanałów nie ma w programie TV", " ".join(self.engine.run()["errors"]))
+        self.assertEqual(epg.missing(url, ["K0", "K1"]), ["K1"])
+        self.assertEqual(epg.missing(url + "?other", ["K1"]), [])
+        self.assertEqual(config.load()["channels"], ["K0", "K1", "K2"])  # they stay ticked
+        self.login()
+        page = self.ask("GET", "/settings").text
+        self.assertIn("2 zaznaczonych kanałów nie ma w tym programie TV: K1, K2.", page)
+        self.assertIn('value="K1" checked', page)
+
     def test_films_in_foreign_guides(self):
         def entry(title, category, more="", lang="de", date="2019", director=True):
             credits = "<credits><director>Anna Nowak</director></credits>" if director else ""
@@ -1158,7 +1172,7 @@ class PanelTest(Base):
         form = {}
         for tag in re.findall(r"<input ([^>]*)>", text):
             a = dict(re.findall(r'(\w+)="([^"]*)"', tag))
-            if "name" in a and (a["type"] != "checkbox" or tag.endswith(" checked")):
+            if "name" in a and (a["type"] not in ("checkbox", "radio") or tag.endswith(" checked")):
                 form.setdefault(a["name"], []).append(a["value"])
         self.assertEqual(self.ask("POST", "/settings", form).getheader("Location"), "/settings")
         self.assertEqual(config.load(), before)
@@ -2175,6 +2189,186 @@ class DetailsTest(Base):
         self.assertIn("IMDb <b>7,2</b>", self.card())
 
 
+def openwebif(h, path, q, body):
+    """s.channels: [(address, name)] of the first list, s.events: its programmes, s.login: "name:password" or ""."""
+    s = h.server
+    if s.login and h.headers.get("Authorization") != "Basic " + base64.b64encode(s.login.encode()).decode():
+        return h.send({}, status=401)
+    services = lambda items: h.send({"services": [{"servicereference": r, "servicename": n} for r, n in items]})
+    if path == "/api/getservices":
+        first = ('1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "userbouquet.pl.tv" ORDER BY bouquet', "Polskie")
+        second = ('1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "userbouquet.fta.tv" ORDER BY bouquet', "FTA")
+        return services(s.channels if q.get("sRef") == first[0] else [] if "sRef" in q else [first, second])
+    if path == "/api/epgmulti" and "userbouquet.pl" in q.get("bRef", ""):
+        return h.send({"events": s.events})
+    h.send({}, status=404)
+
+
+def broadcast_ref(n):
+    return f"1:0:19:{n}:1:13E:820000:0:0:0:"
+
+
+def event(n, title, start, **more):
+    return dict({"sref": broadcast_ref(n), "title": title, "begin_timestamp": int(start), "duration_sec": 7200, "genreid": 21,
+                 "genre": "Film/Dramat: komedia", "shortdesc": "", "longdesc": ""}, **more)
+
+
+class ReceiverTest(Base):
+    def setUp(self):
+        super().setUp()
+        stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y%m%d%H%M%S +0000")
+        self.tv.data = ('<tv><channel id="tvp1.pl"><display-name>TVP 1</display-name><icon src="/logo/1.png"/></channel>'
+                        '<channel id="tvp2.pl"><display-name>TVP 2</display-name></channel>'
+                        '<channel id="other.pl"><display-name>Inny</display-name></channel>'
+                        f'<programme channel="tvp1.pl" start="{stamp(self.now - 600)}" stop="{stamp(self.now + 6600)}">'
+                        '<title>Z linku</title><category>film</category></programme></tv>').encode()
+        channels = [(broadcast_ref(1), "TVP 1 HD"), (broadcast_ref(2), "TVP2"), (broadcast_ref(3), "Nowy Kanał"),
+                    ("1:64:1:0:0:0:0:0:0:0:", "--- znacznik ---"), ("1:0:2:9:1:13E:820000:0:0:0:", "Radio"),
+                    ("4097:0:1:0:0:0:0:0:0:0:http%3a//u%3ahaslo@h/x", "Internet"),
+                    ("1:0:1:0:0:0:0:0:0:0:http%3a//u%3ahaslo@h/y", "Internet 2")]
+        long = ("Tytuł oryginalny: The Film\nUS,AU, 2013\nReżyseria: Anna Nowak\nWystępują: Jan Kos, Ewa Lis\n"
+                "Długie streszczenie filmu, które ma ponad czterdzieści znaków.")
+        self.films = [event(1, "Miniony Film", self.now - 7200, longdesc=long), event(2, "Film &amp; Spółka", self.now + 3600)]
+        self.box = self.other(openwebif, login="", channels=channels, events=[
+            *self.films,
+            event(3, "Nowość (odc. 2)", self.now + 9000, shortdesc="Krótki opis.", longdesc="comedy drama (Poland, 2007)\n"
+                  "director: Jan Kos\nactor: Ewa Lis"),
+            *(event(1, f"Długi Serial {n} (odc. {n})", self.now + 20000 * n) for n in (1, 2, 3)),
+            event(1, "Odcinek", self.now, genreid=240), event(1, "Krótki", self.now, duration_sec=1800),
+            event(1, "Przyroda", self.now, genre="Film: dokumentalny"), event(1, "Zepsuty", self.now, begin_timestamp="x"),
+            event(9, "Spoza listy", self.now), dict(event(1, "Z internetu", self.now), sref=channels[-1][0])])
+        cfg = config.load()
+        cfg["channels"] = ["tvp1.pl", "tvp2.pl"]
+        config.save(cfg)
+        self.engine.run()
+        self.login()
+
+    def pick(self, guide="receiver", **fields):
+        fields.setdefault("epg_url", self.tv.url + "/tv.xml")
+        fields.setdefault("channel", config.load()["channels"])
+        fields.setdefault("enigma2_url", self.box.url.partition("://")[2])
+        return self.ask("POST", "/settings", self.form(guide=guide, enigma2_login=fields.pop("enigma2_login", ""),
+                                                        enigma2_password=fields.pop("enigma2_password", ""), **fields))
+
+    def read_again(self):
+        config.save_json("epg.json", dict(config.load_json("epg.json", {}), checked=0))
+        return self.engine.run()
+
+    def titles(self):
+        return sorted((f["ch"], f["title"]) for f in epg.films(config.load()["channels"]))
+
+    def test_films_of_the_receiver(self):
+        self.assertEqual(self.pick().status, 303)
+        status = self.engine.run()
+        self.assertEqual(status["errors"], [])
+        self.assertEqual(epg.names(), {"tvp1.pl": "TVP 1", "tvp2.pl": "TVP 2", "Nowy Kanał": "Nowy Kanał"})
+        self.assertEqual(epg.icons(["tvp1.pl"]), {"tvp1.pl": "/logo/1.png"})  # the logo of the guide by link
+        films = {f["title"]: f for f in epg.films(["tvp1.pl", "tvp2.pl", "Nowy Kanał"])}
+        self.assertEqual(sorted(films), ["Film & Spółka", "Miniony Film", "Nowość"])
+        first = films["Miniony Film"]
+        self.assertEqual((first["ch"], first["year"], first["dir"], first["cast"], first["cat"]),
+                         ("TVP 1", 2013, ["Anna Nowak"], ["Jan Kos", "Ewa Lis"], "komedia"))
+        self.assertEqual(first["text"], "Długie streszczenie filmu, które ma ponad czterdzieści znaków.")
+        self.assertEqual((films["Nowość"]["year"], films["Nowość"]["dir"], films["Nowość"]["text"]),
+                         (2007, ["Jan Kos"], "Krótki opis."))
+        self.assertEqual({method for method, _, _ in self.box.seen}, {"GET"})  # the receiver is only read
+        with gzip.open(config.path("epg.gz")) as fh:
+            written = fh.read().decode() + read("receiver.json").decode()
+        self.assertNotIn("haslo", written)
+        self.box.seen.clear()
+        self.engine.run()
+        self.assertEqual(self.box.seen, [])  # not before 3 hours
+
+    def test_past_films_are_remembered(self):
+        self.pick()
+        self.engine.run()
+        self.box.events = [self.films[1]]  # the receiver forgets what has been on
+        self.read_again()
+        self.assertEqual(self.titles(), [("TVP 1", "Miniony Film"), ("TVP 2", "Film & Spółka")])
+        self.box.channels = self.box.channels[1:]  # even of a channel gone from the list
+        self.read_again()
+        self.assertIn(("TVP 1", "Miniony Film"), self.titles())
+        saved = config.load_json("receiver.json", {})
+        saved["films"].append(dict(saved["films"][0], title="Sprzed dwóch tygodni", start=int(self.now) - 14 * 86400))
+        config.save_json("receiver.json", saved)
+        self.box.events = [dict(self.films[1], title="Poprawiony tytuł")]  # the future is as the receiver says now
+        self.read_again()
+        self.assertEqual(self.titles(), [("TVP 1", "Miniony Film"), ("TVP 2", "Poprawiony tytuł")])
+
+    def test_past_days_start_with_the_guide_by_link(self):
+        stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y%m%d%H%M%S +0000")
+        past = lambda title, start: (f'<programme channel="tvp1.pl" start="{stamp(start)}" stop="{stamp(start + 7200)}">'
+                                     f'<title>{title}</title><date>2001</date><category>film</category></programme>')
+        self.tv.data = self.tv.data.replace(b"</tv>", (past("Przedwczorajszy", self.now - 2 * 86400)
+                                                      + past("Ten sam pod innym tytułem", self.now - 7500) + "</tv>").encode())
+        self.read_again()
+        self.pick()
+        self.engine.run()
+        self.assertEqual([t for c, t in self.titles() if c == "TVP 1"], ["Miniony Film", "Przedwczorajszy"])
+        self.box.events = [self.films[1]]
+        self.read_again()
+        self.assertEqual([t for c, t in self.titles() if c == "TVP 1"], ["Miniony Film", "Przedwczorajszy"])
+
+    def test_back_to_the_guide_by_link(self):
+        before = config.load()
+        self.pick()
+        cfg = config.load()
+        self.assertEqual((cfg["guide"], cfg["epg_url"], cfg["channels"]), ("receiver", before["epg_url"], before["channels"]))
+        self.engine.run()
+        self.pick(channel=["tvp2.pl"])  # fewer ticks with the receiver
+        self.assertEqual(config.load()["channels"], ["tvp2.pl"])
+        self.assertEqual(self.pick(guide="own", channel=["tvp2.pl"]).status, 303)
+        cfg = config.load()
+        self.assertEqual((cfg["guide"], cfg["epg_url"], cfg["channels"]), ("", before["epg_url"], before["channels"]))
+        self.engine.run()
+        self.assertEqual(self.titles(), [("TVP 1", "Z linku")])
+        self.pick(channel=["tvp1.pl"])
+        self.assertEqual(config.load()["channels"], ["tvp2.pl"])  # as left the last time
+
+    def test_new_address_of_the_receiver_keeps_the_ticks(self):
+        self.pick()
+        self.engine.run()
+        self.pick(channel=["tvp2.pl"])
+        self.pick(guide="own")
+        self.pick()
+        self.pick(channel=["tvp1.pl"], enigma2_url="192.0.2.1")
+        self.assertEqual(config.load()["channels"], ["tvp1.pl"])
+
+    def test_settings_of_the_receiver(self):
+        page = self.ask("GET", "/settings").text
+        self.assertRegex(page, r'name="guide" value="receiver"[^>]*>')
+        self.assertIn("Dekoder (Enigma2)", page)
+        r = self.pick(enigma2_url="")
+        self.assertIn("Dekoder: podaj adres.", r.text)
+        self.assertEqual(config.load()["guide"], "")
+        self.assertEqual(self.pick(enigma2_login="root", enigma2_password="tajne-haslo").status, 303)
+        page = self.ask("GET", "/settings").text
+        self.assertRegex(page, r'value="receiver" id="receiver" checked>')
+        self.assertNotIn("tajne-haslo", page)
+        r = self.pick(enigma2_url="192.0.2.7", enigma2_login="root")
+        self.assertIn("po zmianie adresu wpisz hasło jeszcze raz", r.text)
+        self.assertEqual(config.load()["enigma2"]["url"], self.box.url.partition("://")[2])
+        self.assertEqual(self.pick(enigma2_login="root").status, 303)  # the same address: the password stays
+        self.assertEqual(config.load()["enigma2"]["password"], "tajne-haslo")
+        r = self.pick(enigma2_url="http://u:sekret@192.0.2.7", enigma2_login="root")
+        self.assertNotIn("sekret", r.text)
+
+    def test_receiver_errors(self):
+        self.box.login = "root:dobre"
+        self.pick(enigma2_login="root", enigma2_password="zle")
+        status = self.engine.run()
+        self.assertIn("dekoder odrzucił login lub hasło (HTTP 401)", status["errors"][0])
+        self.pick(enigma2_login="root", enigma2_password="dobre")
+        self.assertEqual(self.read_again()["errors"], [])
+        good = read("epg.gz")
+        self.box.events = []
+        self.assertIn("dekoder nie ma jeszcze programu TV", self.read_again()["errors"][0])
+        self.assertEqual(read("epg.gz"), good)
+        self.box.channels = []
+        self.assertIn("nie ma kanałów TV", self.read_again()["errors"][0])
+        self.assertEqual(self.titles()[0], ("TVP 1", "Miniony Film"))
+
+
 class LibraryTest(Base):
     """A library fetched piece by piece."""
 
@@ -2325,12 +2519,49 @@ class LanguageTest(Base):
         cfg = config.load()
         self.assertEqual((cfg["language"], cfg["epg_url"], cfg["channels"]), ("en", "", []))
         self.assertIn("No TV guide yet", self.engine.run()["errors"][0])
-        self.assertIn("Enter the address of an XMLTV file", self.ask("GET", "/settings").text)
+        self.assertIn("Choose a TV guide or type your own link", self.ask("GET", "/settings").text)
         form = {"token": self.token, "epg_url": self.tv.url, "day_start": 5, "interval_min": 5, "days": 3}
         self.assertEqual(self.ask("POST", "/settings", form).status, 303)  # no channels to choose from yet
         self.assertIn("No channels selected", self.engine.run()["errors"][0])
         self.assertIn('name="channel" value="K0"', self.ask("GET", "/settings").text)
         self.assertIn("Choose at least one channel.", self.ask("POST", "/settings", form).text)
+
+    def test_ready_guides_by_country(self):
+        self.login()
+        picked = lambda page: re.findall(r'name="guide" value="([^"]*)"[^>]* checked>', page)
+        chosen = lambda page: re.findall(r'<option value="([A-Z]*)" selected>', page)
+        field = lambda page: re.search(r'name="epg_url" value="([^"]*)"', page)[1]
+        page = self.ask("GET", "/settings").text  # an address of one's own
+        self.assertEqual((picked(page), chosen(page)[:1], field(page)), (["own"], ["PL"], config.load()["epg_url"]))
+        for code, name, items in guides.COUNTRIES:
+            self.assertIn(f'data-country="{code}"', page)
+            for guide in items:
+                self.assertTrue(guide.url.startswith("https://") and "?" not in guide.url, guide.url)
+                self.assertIn(f'value="{guide.url}"', page)
+        self.assertIn('id="switched" hidden', page)  # shown by the script when another guide is picked
+        self.assertIn("8 minionych dni", page)
+        french = "https://xmltvfr.fr/xmltv/xmltv.xz"  # listed under more than one country
+        for country, expected in (("BE", "BE"), ("", "BE"), ("PL", "FR")):
+            form = self.form(guide=french, guide_country=country, epg_url="https://typed.example/other.xml")
+            if not country:
+                del form["guide_country"]  # the saved one stays
+            self.assertEqual(self.ask("POST", "/settings", form).status, 303)
+            cfg = config.load()
+            self.assertEqual((cfg["epg_url"], cfg["guide_country"], cfg["channels"]), (french, expected, ["K0", "K1"]))
+        config.save(dict(config.load(), guide_country="BE"))
+        page = self.ask("GET", "/settings").text
+        self.assertEqual((picked(page), chosen(page), field(page)), ([french], ["BE"], ""))
+        self.assertIn("jeszcze nie jest pobrana", page)  # not downloaded yet: no list of another guide
+        for typed, country in (("https://epg.ovh/plar.gz", "PL"), ("https://example.org/tv.xml", "")):
+            form = self.form(guide="own", guide_country="BE", epg_url=typed)
+            self.assertEqual(self.ask("POST", "/settings", form).status, 303)
+            self.assertEqual((config.load()["epg_url"], config.load()["guide_country"]), (typed, country))
+        r = self.ask("POST", "/settings", self.form(guide="own", epg_url=""))
+        self.assertIn("musi zaczynać się od http", r.text)
+        self.assertEqual(config.load()["epg_url"], "https://example.org/tv.xml")
+        r = self.ask("POST", "/settings", self.form(guide=french, guide_country="CH", days="x"))  # a form with an error
+        self.assertEqual((picked(r.text), chosen(r.text)), ([french], ["CH"]))
+        self.assertIn('id="switched">', r.text)
 
     def test_english_guide_categories(self):
         for kind in ("movie", "movies", "feature film", "drama movie", "film / thriller", "western"):

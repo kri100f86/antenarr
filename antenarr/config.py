@@ -32,7 +32,10 @@ DEFAULTS = {
     "language": i18n.DEFAULT,
     "theme": "default",
     "epg_url": "",
+    "guide_country": "",  # which country's list in Settings the address was chosen from
+    "guide": "",  # "receiver": the guide of the Enigma2 receiver below, instead of the address above
     "channels": [],
+    "kept_channels": {},  # the ticks of the guides left, to come back with their guide
     "day_start": 5,
     "interval_min": 5,
     "days": 3,  # the "recent days" row and the "Missing" list
@@ -41,6 +44,7 @@ DEFAULTS = {
     "plex": {"on": False, "url": "", "key": "", "libraries": []},
     "jellyfin": {"on": False, "url": "", "key": "", "libraries": []},
     "radarr": {"on": False, "url": "", "link": "", "key": "", "profile": 0, "folder": "", "search": False},
+    "enigma2": {"url": "", "login": "", "password": ""},
     # what "On now" shows. The view only: "rows" switches the rows in Plex and Jellyfin
     "home": {"tiles": True, **dict.fromkeys(ROWS, True)},
     "password": "",

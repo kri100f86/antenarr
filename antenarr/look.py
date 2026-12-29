@@ -179,6 +179,14 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
 .search{position:relative}
 .search svg{position:absolute;left:12px;top:11px;color:var(--muted)}
 .search input[type=search]{padding-left:38px}
+.guides{display:flex;flex-direction:column;gap:6px}
+.guides[hidden],.err[hidden],#box[hidden],#link[hidden]{display:none}
+#box{display:flex;flex-direction:column;gap:12px}
+.guides h3{font-size:14px;margin:6px 0 0}
+.check.guide{display:flex;align-items:flex-start;padding:9px 12px}
+.guide input{margin-top:3px}
+.guide span{display:flex;flex-direction:column}
+.guide small{font-size:13px;font-weight:400;color:var(--muted)}
 .channels{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;grid-auto-rows:38px;max-height:260px;overflow:auto;padding-right:4px}
 .channels .check{overflow:hidden;white-space:nowrap}
 .channels [hidden]{display:none}
@@ -283,6 +291,17 @@ if(q){q.oninput=()=>{const t=q.value.trim().toLowerCase();let n=0;
 for(const l of all('.channels label'))n+=!(l.hidden=!l.textContent.toLowerCase().includes(t));
 document.getElementById('none').hidden=n>0};
 q.onkeydown=ev=>{if(ev.key==='Enter')ev.preventDefault()}}
+// TV guides: those of the chosen country only, and a warning before another guide is saved
+const country=document.getElementById('country');
+if(country){const link=document.getElementById('epg_url'),warn=document.getElementById('switched'),typed=link.value,
+picked=()=>(document.querySelector('input[name=guide]:checked')||{}).value,old=picked();
+const check=()=>{const box=picked()==='receiver';document.getElementById('box').hidden=!box;document.getElementById('link').hidden=box;
+if(warn)warn.hidden=!old||picked()===old&&!(old==='own'&&link.value!==typed)};
+const show=()=>{for(const l of all('.guides'))l.hidden=l.dataset.country!==country.value};
+for(const h of all('.guides h3'))h.remove();
+country.onchange=show;show();check();
+for(const r of all('input[name=guide]'))r.onchange=check;
+link.oninput=()=>{document.getElementById('own').checked=true;check()}}
 // a poster did not load: the other server, then the backing with the title
 for(const i of all('.poster img')){const next=()=>{const u=i.dataset.next;if(u){delete i.dataset.next;i.src=u}else i.remove()};
 i.addEventListener('error',next);if(i.complete&&!i.naturalWidth)next()}
