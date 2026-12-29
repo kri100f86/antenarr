@@ -9,6 +9,10 @@ Adding films works with a real Radarr. Rough edges:
 - [ ] **More certain matches.** In one real run on Polish TV titles, 171 of 210 missing films had a certain match, 15 only possible ones (you pick) and 24 none. Directors of films outside your library come from Radarr's metadata server, which is internal to Radarr; TMDB with your own key would be the documented source.
 - [ ] **Try other Radarr versions.** Only 6.4 has been tried.
 
+## Web panel
+
+- [ ] **URL Base.** A setting like "URL Base" in Radarr and Sonarr, so the app can run under a sub-path such as `http://IP:8484/antenarr`, also behind a reverse proxy. Empty by default, which works as today. Links, forms, redirects, sign-in and the app's own files all have to include the prefix.
+
 ## TV guide
 
 - [ ] **Keep past broadcasts.** The rows "yesterday", "two days ago" and "last days" show only what the downloaded guide still lists, and many guides keep one past day or none.
