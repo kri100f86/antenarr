@@ -388,9 +388,15 @@ def add_button(token, f, m, label, sort=""):
             f'<button class="btn sm rad">{icon("plus")}{e(label)}</button></form>')
 
 
-def movie_state(m):
+def movie_state(cfg, m):
+    """For a film that is in Radarr: its state and a link to its page there, "" for other films."""
     text = {"waiting": t("in Radarr, waiting"), "file": t("in Radarr, the file is there")}.get(m["state"])
-    return f'<span class="state">{e(text)}</span>' if text else ""
+    if not text:
+        return ""
+    # the user's browser opens it, so there may be another address for links. Radarr names a film's page by the TMDB number
+    url = f'{cfg["radarr"]["link"] or cfg["radarr"]["url"]}/movie/{int(m["tmdb"])}'
+    return (f'<span class="state">{e(text)}</span>'
+            f'<a class="btn sm rad" href="{e(url)}" target="_blank" rel="noopener noreferrer">{e(t("Show in Radarr"))}</a>')
 
 
 def radarr_action(engine, cfg, token, f, sort="", named=True):
@@ -404,7 +410,7 @@ def radarr_action(engine, cfg, token, f, sort="", named=True):
         m = exact[0]
         other = f'<span class="as">{e(m["t"])}</span>' if named and norm(m["t"]) != norm(f["title"]) else ""
         button = add_button(token, f, m, t("Add to Radarr"), sort) if cfg["radarr"]["profile"] and cfg["radarr"]["folder"] else ""
-        return (movie_state(m) or button) + other
+        return (movie_state(cfg, m) or button) + other
     if entry["items"]:
         query = urllib.parse.urlencode({"film": radarr.film_key(f), **({"order": sort} if sort else {})})
         return f'<a class="btn sm rad" href="/radarr?{e(query)}">{e(t("Choose the film in Radarr"))}</a>'
@@ -493,7 +499,7 @@ def choose(engine, token, key, sort=""):
         body += (f'<article class="card"><div class="head">{cover(m, m["t"])}<div><h2>{e(m["t"])}</h2>'
                  f'<p class="note">{e(m["y"] or t("year unknown"))}{original}</p>{scores(m)}</div></div>'
                  f'<p>{e(m["text"] or t("No description."))}</p><div class="act">'
-                 + (movie_state(m) or (add_button(token, f, m, t("Add to Radarr"), sort) if can else ""))
+                 + (movie_state(cfg, m) or (add_button(token, f, m, t("Add to Radarr"), sort) if can else ""))
                  + outside(x for x in details.links(f, m) if x[0] in ("IMDb", "TMDB")) + '</div></article>')
     body += "</div>"
     return page(engine, token, "/missing", t("Choose a film"), "miss", body,
@@ -585,6 +591,10 @@ def select(label, name, options, value):
         f'<option value="{e(v)}"{" selected" if v == value else ""}>{e(text)}</option>' for v, text in options) + "</select></label>")
 
 
+LINK_NOTE = mark('Fill in only if your browser cannot open the address above (for example localhost or a container name). '
+                 '"Show in Radarr" opens this one.')
+
+
 def radarr_card(s, stored, draft):
     intro = t('Films in "Missing" will get "Add to Radarr". Nothing is added by itself. '
               "Radarr also helps to find films that you have under another title.")
@@ -592,7 +602,10 @@ def radarr_card(s, stored, draft):
             f'{switch("radarr_on", s["on"], e(t("Enabled")))}</h2><p class="note">{e(intro)}</p><div class="two">'
             + field(e(t("Address")), "radarr_url", s["url"], "url", f'placeholder="http://{e(t("ADDRESS"))}:7878"')
             + field(e(t("Radarr API key")), "radarr_key", "", "password",
-                    f'autocomplete="off" placeholder="{e(t("Saved (empty = no change)") if stored["key"] else t("Paste"))}"') + "</div>")
+                    f'autocomplete="off" placeholder="{e(t("Saved (empty = no change)") if stored["key"] else t("Paste"))}"') + "</div>"
+            + field(e(t("Address for links (optional)")), "radarr_link", s["link"], "url",
+                    f'placeholder="{e(s["url"]) or "http://" + e(t("ADDRESS")) + ":7878"}"')
+            + f'<p class="note">{e(t(LINK_NOTE))}</p>')
     lists = hidden("radarr_profile", s["profile"] or "") + hidden("radarr_folder", s["folder"])  # without a connection the choice stays
     if not draft and s["url"] and s["key"]:
         try:
@@ -721,7 +734,10 @@ def save_settings(form):
             problems.append(t("{name}: after changing the address, type the token or key again.", name=name))
         if kind == "radarr":
             profile, folder, same_place = one("radarr_profile"), one("radarr_folder")[:500], url == s["url"]
-            s.update(on=on, url=url, key=key or s["key"], search=bool(one("radarr_search")),  # another Radarr: other profiles and folders
+            link = one("radarr_link").rstrip("/")  # only for the browser: the key never goes there
+            if link and bad_url(link):
+                problems.append(t("Radarr: the address for links must look like this: http://ADDRESS:PORT"))
+            s.update(on=on, url=url, link=link, key=key or s["key"], search=bool(one("radarr_search")),  # another Radarr: other profiles and folders
                      profile=int(profile) if same_place and re.fullmatch(r"[0-9]{1,9}", profile) else 0,
                      folder=folder if same_place else "")
             continue

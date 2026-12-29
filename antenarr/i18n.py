@@ -201,6 +201,7 @@ PL = {
     'Last update: {at}': 'Ostatnia aktualizacja: {at}',
     'Refresh now': 'Odśwież teraz',
     # web3.py
+    'Show in Radarr': 'Pokaż w Radarr',
     'in Radarr, waiting': 'w Radarr, czeka',
     'in Radarr, the file is there': 'w Radarr, plik już jest',
     'Choose the film in Radarr': 'Wybierz film w Radarr',
@@ -253,6 +254,9 @@ PL = {
     'Choose': 'Wybierz',
     'Films in "Missing" will get "Add to Radarr". Nothing is added by itself. Radarr also helps to find films that you have under another title.': 'Przy filmach w „Czego brakuje” pojawi się „Dodaj do Radarr”. Nic nie dodaje się samo. Radarr pomaga też znaleźć filmy, które masz pod innym tytułem.',
     'Radarr API key': 'Klucz API Radarr',
+    'Address for links (optional)': 'Adres do linków (opcjonalnie)',
+    'Fill in only if your browser cannot open the address above (for example localhost or a container name). "Show in Radarr" opens this one.': 'Wypełnij tylko, gdy przeglądarka nie otwiera adresu powyżej (np. localhost albo nazwy kontenera). „Pokaż w Radarr” otworzy ten.',
+    'Radarr: the address for links must look like this: http://ADDRESS:PORT': 'Radarr: adres do linków musi wyglądać tak: http://ADRES:PORT',
     'Quality profile': 'Profil jakości',
     'Films folder': 'Folder na filmy',
     'Choose a quality profile and a folder, then save.': 'Wybierz profil jakości i folder, potem zapisz.',

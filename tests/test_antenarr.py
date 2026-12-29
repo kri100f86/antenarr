@@ -1407,8 +1407,8 @@ class RadarrTest(Base):
             self.assertIn(text, page)
         self.ask("POST", "/settings", self.form(**dict(fields, radarr_key="", radarr_profile="6", radarr_folder="/filmy/pl",
                                                          radarr_search=1)))
-        self.assertEqual(config.load()["radarr"], {"on": True, "url": self.radarr.url + "/filmy", "key": KEY["radarr"], "profile": 6,
-                                                   "folder": "/filmy/pl", "search": True})
+        self.assertEqual(config.load()["radarr"], {"on": True, "url": self.radarr.url + "/filmy", "link": "", "key": KEY["radarr"],
+                                                   "profile": 6, "folder": "/filmy/pl", "search": True})
         page = self.ask("GET", "/settings").text
         self.assertIn('<option value="6" selected>', page)
         self.assertIn('<option value="/filmy/pl" selected>', page)
@@ -1515,6 +1515,7 @@ class RadarrTest(Base):
         page = self.card(link)
         self.assertEqual(re.findall(r'name="tmdb" value="(\d+)"', page), ["77", "79"])  # 78 is waiting in Radarr, 80 is another year
         self.assertIn("w Radarr, czeka", page)
+        self.assertEqual(re.findall(re.escape(self.radarr.url) + r'/filmy/movie/(\d+)"', page), ["78"])
         self.assertIn("Opis Nieobecny &lt;b&gt;", page)
         self.assertEqual(self.add(79).status, 303)
         self.assertEqual([a["tmdbId"] for a in self.radarr.added], [79])
@@ -1561,6 +1562,41 @@ class RadarrTest(Base):
             page = self.card()
             self.assertIn(text, page)
             self.assertNotIn("Dodaj do Radarr", page)
+            self.assertIn(self.shows(self.radarr.url + "/filmy/movie/77"), page)  # the address from Settings, with its URL Base
+
+    def shows(self, url):
+        return f'<a class="btn sm rad" href="{url}" target="_blank" rel="noopener noreferrer">Pokaż w Radarr</a>'
+
+    def test_show_in_radarr(self):
+        self.on()
+        self.engine.run()
+        self.login()
+        self.assertNotIn("Pokaż w Radarr", self.card())  # not in Radarr
+        self.assertEqual(self.add(77).status, 303)
+        self.assertIn(self.shows(self.radarr.url + "/filmy/movie/77"), self.card())
+        self.on(link="http://nas.example:7878/films&more")
+        self.assertIn(self.shows("http://nas.example:7878/films&amp;more/movie/77"), self.card())
+
+    def test_address_for_links(self):
+        self.on()
+        self.login()
+        browsers = start(fake_radarr, app="Radarr")
+        self.addCleanup(browsers.server_close), self.addCleanup(browsers.shutdown)
+        fields = {"radarr_on": 1, "radarr_url": self.radarr.url + "/filmy", "radarr_key": "", "radarr_profile": 4,
+                  "radarr_folder": "/filmy/pl"}
+        self.assertEqual(self.ask("POST", "/settings", self.form(**fields, radarr_link=browsers.url + "/films/")).status, 303)
+        self.assertEqual(config.load()["radarr"]["link"], browsers.url + "/films")
+        page = self.ask("GET", "/settings").text
+        self.assertIn(f'name="radarr_link" value="{browsers.url}/films"', page)
+        self.assertIn("Adres do linków (opcjonalnie)", page)
+        self.engine.run()
+        self.assertEqual(browsers.seen, [])  # only the browser goes there, never the app with its key
+        for bad in ("javascript:alert(1)", "http://a/?apikey=1", "http://user:pass@a"):
+            page = self.ask("POST", "/settings", self.form(**fields, radarr_link=bad)).text
+            self.assertIn("Radarr: adres do linków musi", page)
+            self.assertEqual(config.load()["radarr"]["link"], browsers.url + "/films")
+        self.ask("POST", "/settings", self.form(**fields, radarr_link=""))  # an emptied field: the address from above again
+        self.assertEqual(config.load()["radarr"]["link"], "")
 
     def test_state_is_refreshed(self):
         self.on()

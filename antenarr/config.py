@@ -40,7 +40,7 @@ DEFAULTS = {
     "rows": {key: {"on": key != "recent", "name": "", **SHOWN} for key in ROWS},
     "plex": {"on": False, "url": "", "key": "", "libraries": []},
     "jellyfin": {"on": False, "url": "", "key": "", "libraries": []},
-    "radarr": {"on": False, "url": "", "key": "", "profile": 0, "folder": "", "search": False},
+    "radarr": {"on": False, "url": "", "link": "", "key": "", "profile": 0, "folder": "", "search": False},
     # what "On now" shows. The view only: "rows" switches the rows in Plex and Jellyfin
     "home": {"tiles": True, **dict.fromkeys(ROWS, True)},
     "password": "",
