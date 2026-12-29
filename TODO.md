@@ -17,6 +17,9 @@ Adding films works with a real Radarr. Rough edges:
 ## Web panel
 
 - [ ] **URL Base.** A setting like "URL Base" in Radarr and Sonarr, so the app can run under a sub-path such as `http://IP:8484/antenarr`, also behind a reverse proxy. Empty by default, which works as today. Links, forms, redirects, sign-in and the app's own files all have to include the prefix.
+- [ ] **Films for later.** A button on the card of a film from TV adds it to your own list. The film stays on the list after it has left the guide, and the list shows when it is in your library. To decide when building it:
+  - Whether to link the list with the Plex Watchlist.
+  - Where it goes in the menu (not on "Collected" in the trial version, which shows only films that are in the library).
 
 ## TV guide
 
