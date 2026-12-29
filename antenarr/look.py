@@ -182,8 +182,11 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
 .search svg{position:absolute;left:12px;top:11px;color:var(--muted)}
 .search input[type=search]{padding-left:38px}
 .guides{display:flex;flex-direction:column;gap:6px}
-.guides[hidden],.err[hidden],#box[hidden],#link[hidden],#switched .btn[hidden]{display:none}
-#switched{flex-wrap:wrap;scroll-margin-bottom:140px}#switched span{flex:1;min-width:220px;overflow-wrap:anywhere}
+.guides[hidden],.err[hidden],#box[hidden],#link[hidden],#switched .btn[hidden],.channels[hidden],#gone[hidden],#gone [hidden],#lacking[hidden]{display:none}
+#switched{flex-wrap:wrap;scroll-margin-bottom:140px}#switched>span{flex:1;min-width:220px;overflow-wrap:anywhere}
+#gone,#gone p{flex-basis:100%;margin:0}#gone p.bad{color:var(--bad);font-weight:600}
+#lacking{display:flex;flex-direction:column;align-items:flex-start;gap:8px;scroll-margin-top:16px}#lacking p{margin:0}
+.btn:disabled{opacity:.5;cursor:wait}
 #switched.fine{background:rgba(53,194,122,.11);border-color:rgba(53,194,122,.35)}#switched.fine svg{color:var(--ok)}
 #box{display:flex;flex-direction:column;gap:12px}
 .guides h3{font-size:14px;margin:6px 0 0}
@@ -293,34 +296,66 @@ JS = r"""
 const all=s=>document.querySelectorAll(s),opened=Date.now(),q=document.getElementById('search'),words=document.body.dataset;
 // channel search
 if(q){q.oninput=()=>{const t=q.value.trim().toLowerCase();let n=0;
-for(const l of all('.channels label'))n+=!(l.hidden=!l.textContent.toLowerCase().includes(t));
+for(const l of all('.channels:not([hidden]) label'))n+=!(l.hidden=!l.textContent.toLowerCase().includes(t));
 document.getElementById('none').hidden=n>0};
 q.onkeydown=ev=>{if(ev.key==='Enter')ev.preventDefault()}}
-// TV guides: those of the chosen country only. Before another one is saved: which ticked channels it lacks
+const hide=(name,value)=>{const i=document.createElement('input');i.type='hidden';i.name=name;i.value=value;return i};
+// "Untick the missing ones" keeps the ticks as the list has them now
+const untick=document.getElementById('untick');
+if(untick)untick.onsubmit=()=>{for(const i of all('.channels input:checked'))untick.append(hide('channel',i.value))};
+// TV guides: those of the chosen country only. Before another one is saved: which ticked channels it lacks,
+// and what to do with them
 const country=document.getElementById('country');
 if(country){const link=document.getElementById('epg_url'),warn=document.getElementById('switched'),
 picked=()=>(document.querySelector('input[name=guide]:checked')||{}).value,
-note=warn&&warn.querySelector('span'),general=note&&note.textContent,back=warn&&warn.querySelector('button');
-let asked=0;
+note=warn&&warn.querySelector('span'),general=note&&note.textContent,back=warn&&warn.querySelector('button'),
+choice=document.getElementById('gone'),list=document.querySelector('.channels'),
+save=document.querySelector('.savebar .btn'),lacking=document.getElementById('lacking');
+let asked=0,fresh=null;
+// the form shows and sends one of two channel lists: the present one, or an unticked one of the new guide
+const swap=on=>{for(const [l,off] of [[list,on],[fresh,!on]])if(l){l.hidden=off;
+for(const i of l.querySelectorAll('input'))i.disabled=off}
+if(q){q.oninput();q.placeholder=q.placeholder.replace(/\d+/,(on?fresh:list).childElementCount)}};
+const radios=()=>choice.querySelectorAll('input[type=radio]'),hint=()=>choice.querySelector('p');
+const act=()=>{const r=choice.querySelector('input[type=radio]:checked');
+hint().textContent=r.dataset.hint;hint().classList.remove('bad');swap(r.value==='fresh')};
+const reset=()=>{if(!choice)return;choice.hidden=true;for(const i of choice.querySelectorAll('input[type=hidden]'))i.remove();
+for(const r of radios()){r.disabled=true;r.checked=r.value==='drop';r.parentNode.hidden=false}
+if(fresh){swap(false);fresh.remove();fresh=null}};
+const offer=r=>{fresh=document.createElement('div');fresh.className='channels';
+for(const [value,name] of r.channels){const l=document.createElement('label'),i=document.createElement('input'),
+s=document.createElement('span');l.className='check';i.type='checkbox';i.name='channel';i.value=value;
+s.title=s.textContent=name;l.append(i,s);fresh.append(l)}
+list.after(fresh);
+for(const c of r.gone)choice.append(hide('lacked',c));
+for(const x of radios()){x.disabled=false;x.onchange=act}
+// unticking them all would leave nothing: not offered then
+if(!r.left){const [drop,anew]=radios();drop.parentNode.hidden=true;anew.checked=true}
+choice.hidden=false;act()};
 const look=async(n,bring)=>{const data=new URLSearchParams();
 for(const [k,v] of new FormData(warn.closest('form')))if(['token','guide','epg_url','channel'].includes(k))data.append(k,v);
-note.textContent=warn.dataset.busy;
+note.textContent=warn.dataset.busy;save.disabled=true;
 try{const r=await(await fetch('/guide-check',{method:'POST',body:data})).json();
-if(n===asked){note.textContent=r.text;warn.classList.toggle('fine',r.ok);
+if(n===asked){note.textContent=r.text;warn.classList.toggle('fine',r.ok);if(r.gone)offer(r);
 if(bring&&!r.ok)warn.scrollIntoView({block:'nearest'})}}
-catch{if(n===asked)note.textContent=warn.dataset.failed}};
+catch{if(n===asked)note.textContent=warn.dataset.failed}
+if(n===asked)save.disabled=false};
 // ask: not while a link is being typed; bring: scroll to a warning, which can be off the screen
 const check=(ask,bring)=>{const v=picked(),box=v==='receiver';document.getElementById('box').hidden=!box;
 document.getElementById('link').hidden=box||v==='plex'||v==='jellyfin';
 if(!warn)return;const n=++asked,d=warn.dataset;
 warn.hidden=!v||v===d.saved&&!(v==='own'&&link.value!==d.link);
-note.textContent=general;warn.classList.remove('fine');
+note.textContent=general;warn.classList.remove('fine');save.disabled=false;reset();
+if(lacking)lacking.hidden=!warn.hidden;
 if(ask&&!warn.hidden)look(n,bring)};
 const show=()=>{for(const l of all('.guides'))l.hidden=l.dataset.country!==country.value};
 for(const h of all('.guides h3'))h.remove();
 if(back){back.hidden=false;back.onclick=()=>{for(const r of all('input[name=guide]'))if(r.value===warn.dataset.saved){
 r.checked=true;const g=r.closest('.guides');if(g){country.value=g.dataset.country;show()}}
 link.value=warn.dataset.link;check()}}
+// never an empty list by accident
+if(warn)warn.closest('form').addEventListener('submit',ev=>{if(fresh&&!fresh.hidden&&!fresh.querySelector('input:checked')){
+ev.preventDefault();hint().classList.add('bad');warn.scrollIntoView({block:'center'})}});
 country.onchange=show;show();check(true);
 for(const r of all('input[name=guide]'))r.onchange=()=>check(true,true);
 link.oninput=()=>{document.getElementById('own').checked=true;check()};link.onchange=()=>check(true)}

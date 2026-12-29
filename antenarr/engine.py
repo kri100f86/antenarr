@@ -138,11 +138,12 @@ class Engine:
             if not cfg["channels"]:
                 return self.keep(status, i18n.t("No channels selected: choose them in Settings."))
             if gone := tvguide.lost(cfg):  # one the guide never had is only told in Settings
-                status["errors"].append(i18n.n(len(gone), "{count} selected channel has disappeared from the TV guide: {names}. "
-                                               "No new films will come from it; untick it in Settings to hide this.",
-                                               "{count} selected channels have disappeared from the TV guide: {names}. "
-                                               "No new films will come from them; untick them in Settings to hide this.",
-                                               names=", ".join(gone.values())))
+                status["lacking"] = i18n.n(len(gone), "{count} selected channel has disappeared from the TV guide: {names}. "
+                                           "No new films will come from it; untick it in Settings to hide this.",
+                                           "{count} selected channels have disappeared from the TV guide: {names}. "
+                                           "No new films will come from them; untick them in Settings to hide this.",
+                                           names=", ".join(gone.values()))
+                status["errors"].append(status["lacking"])  # the panel adds a link to this one
             films = epg.films(cfg["channels"])
             if not films and epg.channels():
                 return self.keep(status, i18n.t("No films on the selected channels: a film is recognised by its category "
@@ -197,7 +198,8 @@ class Engine:
     def keep(self, status, error):
         """A pass that cannot run: the panel keeps showing what is still in the collections."""
         status["errors"].append(error)
-        self.status = dict(dict(status, at=None), **dict(self.status, errors=status["errors"]))
+        self.status = dict(dict(status, at=None),
+                           **dict(self.status, errors=status["errors"], lacking=status.get("lacking")))
         return self.status
 
     def server(self, kind, cls, cfg, state, rows, films, links, posters, found, failed, status, force, dry):

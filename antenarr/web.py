@@ -140,8 +140,11 @@ def hidden(name, value):
     return f'<input type="hidden" name="{e(name)}" value="{e(value)}">'
 
 
-def errors(items):
-    return "".join(f'<div class="err" role="alert">{icon("alert")}<span>{e(x)}</span></div>' for x in items)
+def errors(items, lacking=None):
+    """lacking: the message about ticked channels the guide has no more; it links to where they are unticked."""
+    link = f' <a href="/settings#lacking">{e(t("Untick the missing ones"))}</a>'
+    return "".join(f'<div class="err" role="alert">{icon("alert")}<span>{e(x)}{link if x == lacking else ""}</span></div>'
+                   for x in items)
 
 
 def empty(name, title, text, link=""):
@@ -334,7 +337,7 @@ def overview(engine, token):
     running = engine.lock.locked()
     body = (f'<div class="banner" role="status"><span class="spin"></span><b>{e(t("Updating…"))}</b>'
             f'<span class="note">{e(t("The page will refresh by itself."))}</span></div>') if running else ""
-    body += errors(st.get("errors", []))
+    body += errors(st.get("errors", []), st.get("lacking"))
     todo = unready(cfg)
     rows = [(key, config.row_name(cfg, key), st.get("rows", {}).get(key, [])) for key in config.ROWS if cfg["rows"][key]["on"] and show[key]]
     if todo:
@@ -771,6 +774,14 @@ def settings(engine, token, problems=(), draft=None):
         warning = t("Each guide names channels its own way. After saving, check the ticked channels: "
                     "a channel the new guide does not have brings no films. Your ticks for the present guide "
                     "are kept for the way back.")
+        choices = "".join(
+            f'<label class="check"><input type="radio" name="gone" value="{value}" data-hint="{e(hint)}"'
+            f'{" checked" if value == "drop" else ""} disabled><span>{e(text)}</span></label>'
+            for value, text, hint in (
+                ("drop", t("Untick the missing ones"),
+                 t("Saving unticks them. The ticks of the present guide are kept for the way back.")),
+                ("fresh", t("Choose channels anew"), t("Tick at least one channel in the list below, then save.")),
+                ("keep", t("Keep and skip"), t("They stay ticked and this guide skips them."))))
         url = stored["epg_url"]
         listed = guides.country_of(url, stored["guide_country"])
         saved = stored["guide"] if stored["guide"] in tvguide.OWN else url if listed else "own"
@@ -778,7 +789,9 @@ def settings(engine, token, problems=(), draft=None):
                  f'data-busy="{e(t("Checking which ticked channels this guide has…"))}" '
                  f'data-failed="{e(t("Could not check. Refresh the page and try again."))}"{"" if changed else " hidden"}>'
                  f'{icon("alert")}<span>{e(warning)}</span>'
-                 f'<button type="button" class="btn sm" hidden>{e(t("Keep the present guide"))}</button></div>')
+                 f'<div class="checks" id="gone" role="radiogroup" aria-label="{e(t("The missing channels"))}" hidden>'
+                 f'{choices}<p class="note"></p></div>'
+                 f'<button type="button" class="btn sm" hidden>{e(t("Do not change the guide"))}</button></div>')
     if not tvguide.chosen(cfg):
         body += f'<p class="note">{e(t("Choose a TV guide or type your own link, then save. Channels appear here after that."))}</p>'
     elif source and not ready:
@@ -790,13 +803,16 @@ def settings(engine, token, problems=(), draft=None):
                       "for a guide that has it.", "{count} ticked channels are not in this TV guide and are skipped: {names}. "
                       "They stay ticked for a guide that has them.",
                       names=", ".join(labels.get(c) or absent.get(c, c) for c in gone))
-        body += f'<p class="note" id="lacking">{e(note)}</p>'
+        button = (f'<button class="btn sm" form="untick">{e(t("Untick the missing ones"))}</button>'
+                  if len(gone) < len(stored["channels"]) else "")  # never all of them: the list cannot be empty
+        body += f'<div id="lacking"><p class="note">{e(note)}</p>{button}</div>'
     search = e(t("Search channels"))
     body += (f'<div class="search">{icon("search")}<input type="search" id="search" placeholder="{search} ({len(every)})" '
              f'aria-label="{search}"></div><p class="note" id="none" hidden>{e(t("No such channel."))}</p><div class="channels">'
              + "".join(check("channel", c, c in cfg["channels"], labels[c]) for c in every) + "</div></section>")
     body += (f'<div class="savebar"><span class="note">{e(t("Saving covers everything except the password."))}</span>'
-             f'<button class="btn primary">{e(t("Save settings"))}</button></div></form><div class="set" id="account">'
+             f'<button class="btn primary">{e(t("Save settings"))}</button></div></form>'
+             f'<form id="untick" method="post" action="/untick" hidden>{hidden("token", token)}</form><div class="set" id="account">'
              f'<form class="card" method="post" action="/password">{hidden("token", token)}<h2>{icon("lock")}{e(t("Panel password"))}</h2>'
              + field(e(t("Current password")), "old", "", "password", 'required autocomplete="current-password"')
              + field(e(t("New password (at least 8 characters)")), "new", "", "password", 'required minlength="8" autocomplete="new-password"')
@@ -879,13 +895,34 @@ def guide_check(form):
         log.warning("TV guide, channels: %s", reason(ex))
         return {"ok": False, "text": t("Could not check which channels this guide has: {error}", error=reason(ex))}
     known = {**tvguide.remembered(), **epg.names()}
-    gone = [c for c in returned or form.get("channel", []) if c not in there]
-    text = i18n.n(len(gone), "{count} ticked channel is not in this guide: {names}. It will be skipped and stays ticked.",
-                  "{count} ticked channels are not in this guide: {names}. They will be skipped and stay ticked.",
+    ticks = returned or form.get("channel", [])
+    gone = [c for c in ticks if c not in there]
+    text = i18n.n(len(gone), "{count} ticked channel is not in this guide: {names}. Choose what to do with it.",
+                  "{count} ticked channels are not in this guide: {names}. Choose what to do with them.",
                   names=", ".join(known.get(c, c) for c in gone)) if gone else t("This guide has all your ticked channels.")
     if returned:
         text = t("The ticks you had with this guide come back.") + " " + text
-    return {"ok": not gone, "text": text}
+    answer = {"ok": not gone, "text": text}
+    if gone:  # for the choice: which ones, whether any tick is left without them, and the channels to choose anew from
+        often = collections.Counter(there.values())
+        channels = [[c, f"{name} ({c})" if often[name] > 1 else name] for c, name in there.items()]
+        answer.update(gone=gone, left=len(ticks) - len(gone), channels=sorted(channels, key=lambda c: c[1].casefold()))
+    return answer
+
+
+def untick(form):
+    """"Untick the missing ones" of the chosen guide: the ticks as the list has them now, without those the guide
+    lacks. Nothing else of the settings changes. Returns the problems."""
+    cfg = config.load()
+    gone = set(tvguide.missing(cfg) or ())
+    if not gone:  # done already, or the guide is not downloaded
+        return []
+    left = [c for c in form.get("channel") or cfg["channels"] if c not in gone]
+    if not left:
+        return [t("Choose at least one channel.")]
+    cfg["channels"] = left
+    config.save(cfg)
+    return []
 
 
 def save_settings(form):
@@ -959,13 +996,20 @@ def save_settings(form):
         cfg["epg_url"] = url
     chosen, had, after = form.get("channel", []), cfg["channels"], tvguide.chosen(cfg)
     switched = other_guide(before, after)
-    cfg["channels"] = (switched and cfg["kept_channels"].get(guide_key(after))) or chosen
+    # what to do with the ticks the new guide lacks, picked under the list of them that /guide-check gave
+    choice = one("gone") if before != after else ""
+    # "fresh": the form has the channels chosen anew, which the ticks of an earlier time must not replace
+    cfg["channels"] = (switched and choice != "fresh" and cfg["kept_channels"].get(guide_key(after))) or chosen
+    if choice == "drop":
+        lacked = set(form.get("lacked", []))
+        cfg["channels"] = [c for c in cfg["channels"] if c not in lacked]
     if not cfg["channels"] and (had or epg.channels()):
         problems.append(t("Choose at least one channel."))
-    if switched and (chosen or had):  # the ticks of the guide left are kept for the way back
+    left = had if choice == "fresh" else chosen or had
+    if switched and left:  # the ticks of the guide left are kept for the way back
         kept = cfg["kept_channels"]
         kept.pop(guide_key(before), None)
-        kept[guide_key(before)] = chosen or had
+        kept[guide_key(before)] = left
         for old in list(kept)[:-8]:
             del kept[old]
     if one("language") in i18n.LANGUAGES:
@@ -974,6 +1018,8 @@ def save_settings(form):
         cfg["theme"] = one("theme")
     if not problems:
         config.save(cfg)
+    elif choice:  # the list comes back as it was, and the choice is to be made again
+        cfg["channels"] = had if choice == "fresh" else chosen
     return problems, cfg
 
 
@@ -1246,6 +1292,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(settings(self.engine, token, problems, draft))
             self.engine.refresh()
             return self.reply(location="/settings")
+        if path == "/untick":
+            with config.LOCK:
+                problems = untick(form)
+            if problems:
+                return self.reply(settings(self.engine, token, problems))
+            self.engine.refresh()
+            return self.reply(location="/settings#guide")
         if path == "/password":
             if not may_try(self.client_address[0]):
                 return self.reply(settings(self.engine, token, [t("Too many attempts. Try again in 5 minutes.")]), 429)

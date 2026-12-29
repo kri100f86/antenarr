@@ -2672,7 +2672,7 @@ class ServerGuideTest(Base):
         self.assertEqual(self.read_again()["errors"], [])
         self.assertEqual(config.load()["channels"], ["tvp1.pl", "tvp2.pl"])  # the tick stays
         page = self.ask("GET", "/settings").text
-        self.assertIn('id="lacking">1 zaznaczonego kanału nie ma w tym programie TV, więc jest pomijany: TVP 2.', page)
+        self.assertIn('id="lacking"><p class="note">1 zaznaczonego kanału nie ma w tym programie TV, więc jest pomijany: TVP 2.', page)
         self.assertRegex(page, r'value="tvp2\.pl" checked')
         self.pick("own")
         self.assertEqual(self.engine.run()["errors"], [])
@@ -2709,8 +2709,9 @@ class ServerGuideTest(Base):
         self.shrink()
         before = (config.load(), read("epg.gz"), read("epg.json"), sorted(os.listdir(config.STATE_DIR)))
         self.plex.seen.clear()
-        self.assertEqual(self.check("plex"), {"ok": False, "text": "1 zaznaczonego kanału nie ma w tym programie: TVP 2. "
-                                                                   "Będzie pomijany, zaznaczenie zostaje."})
+        self.assertEqual(self.check("plex"), {"ok": False, "gone": ["tvp2.pl"], "left": 1, "channels": [["tvp1.pl", "TVP 1"]],
+                                              "text": "1 zaznaczonego kanału nie ma w tym programie: TVP 2. "
+                                                      "Wybierz, co z nim zrobić."})
         self.assertEqual({method for method, _, _ in self.plex.seen}, {"GET"})
         self.assertNotIn("/grid", " ".join(path for _, path, _ in self.plex.seen))  # the channels only
         self.jelly.seen.clear()
@@ -2737,6 +2738,78 @@ class ServerGuideTest(Base):
         answer = self.check("own", channel=["tvp1.pl"])
         self.assertEqual(answer, {"ok": True, "text": "Wróci zaznaczenie z czasu, gdy ten program był wybrany. "
                                                      "Ten program ma wszystkie zaznaczone kanały."})
+
+    def test_untick_the_missing_ones_when_the_guide_is_picked(self):
+        self.shrink()
+        before = self.ask("GET", "/settings").text
+        self.assertRegex(before, r'id="gone"[^>]* hidden>')
+        self.assertRegex(before, r'name="gone" value="drop" data-hint="[^"]+" checked disabled')
+        self.pick("plex", gone="drop", lacked=["tvp2.pl"])
+        self.assertEqual(config.load()["channels"], ["tvp1.pl"])
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.assertNotIn('id="lacking"', self.ask("GET", "/settings").text)
+        self.pick("own")  # the guide left has all its ticks back
+        self.assertEqual(config.load()["channels"], ["tvp1.pl", "tvp2.pl"])
+
+    def test_choose_the_channels_anew(self):
+        self.shrink()
+        r = self.pick("plex", gone="fresh", channel=None)
+        self.assertIn("Wybierz choć jeden kanał.", r.text)  # never an empty list
+        self.assertEqual((config.load()["guide"], config.load()["channels"]), ("", ["tvp1.pl", "tvp2.pl"]))
+        self.assertRegex(r.text, r'value="tvp2\.pl" checked')  # the list is back for another choice
+        self.pick("plex", gone="fresh", channel=["tvp1.pl"])
+        self.assertEqual(config.load()["channels"], ["tvp1.pl"])
+        self.pick("own", gone="fresh", channel=["tvp2.pl"])  # not replaced by the ticks of the earlier time
+        self.assertEqual(config.load()["channels"], ["tvp2.pl"])
+        self.pick("plex")
+        self.assertEqual(config.load()["channels"], ["tvp1.pl"])
+
+    def test_unticking_all_is_refused_and_the_choice_needs_another_guide(self):
+        r = self.pick("plex", gone="drop", lacked=["tvp1.pl", "tvp2.pl"])
+        self.assertIn("Wybierz choć jeden kanał.", r.text)
+        self.assertEqual(config.load()["channels"], ["tvp1.pl", "tvp2.pl"])
+        self.pick("own", gone="drop", lacked=["tvp2.pl"])  # the same guide: nothing to choose
+        self.assertEqual(config.load()["channels"], ["tvp1.pl", "tvp2.pl"])
+        self.files["/other.xml"] = b'<tv><channel id="x.pl"><display-name>X</display-name></channel></tv>'
+        answer = self.check("own", epg_url=self.tv.url + "/other.xml")
+        self.assertEqual((answer["gone"], answer["left"], answer["channels"]), (["tvp1.pl", "tvp2.pl"], 0, [["x.pl", "X"]]))
+        self.assertNotIn("gone", self.check("jellyfin"))
+
+    def test_untick_the_missing_ones_of_the_chosen_guide(self):
+        self.shrink()
+        self.pick("plex")
+        self.engine.run()
+        page = self.ask("GET", "/settings").text
+        self.assertIn('<button class="btn sm" form="untick">Odznacz brakujące</button>', page)
+        self.assertIn('<form id="untick" method="post" action="/untick" hidden>', page)
+        before = config.load()
+        token, self.token = self.token, "other"
+        self.ask("POST", "/untick", {"token": self.token})
+        self.assertEqual(config.load(), before)
+        self.token = token
+        r = self.ask("POST", "/untick", {"token": self.token})
+        self.assertEqual((r.status, r.getheader("Location")), (303, "/settings#guide"))
+        self.assertEqual(config.load(), dict(before, channels=["tvp1.pl"]))  # nothing else changes
+        self.assertNotIn('id="lacking"', self.ask("GET", "/settings").text)
+        config.save(before)
+        self.ask("POST", "/untick", {"token": self.token, "channel": ["tvp2.pl"]})  # all of the list would go
+        self.assertEqual(config.load(), before)
+        config.save(dict(before, channels=["tvp2.pl"]))
+        self.assertNotIn('form="untick"', self.ask("GET", "/settings").text)
+        config.save(before)
+        self.ask("POST", "/untick", {"token": self.token, "channel": ["tvp1.pl", "tvp2.pl", "new"]})
+        self.assertEqual(config.load()["channels"], ["tvp1.pl", "new"])  # a tick not saved yet stays
+
+    def test_the_message_about_a_channel_that_disappeared_links_to_unticking(self):
+        self.pick("plex")
+        self.engine.run()
+        self.assertNotIn("/settings#lacking", self.ask("GET", "/").text)
+        self.shrink()
+        self.read_again()
+        self.assertIn('<a href="/settings#lacking">Odznacz brakujące</a>', self.ask("GET", "/").text)
+        self.ask("POST", "/untick", {"token": self.token})
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.assertNotIn("/settings#lacking", self.ask("GET", "/").text)
 
     def test_without_a_guide_there(self):
         self.pick("plex")
