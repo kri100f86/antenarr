@@ -49,6 +49,7 @@ All films, channels and posters here are made up (sample data).
 - **Plex:** collections shown as rows. For each row you choose separately: my home screen, everyone's home screen (including people you share with), recommended in the library. Places you change by hand in Plex stay until you change them in the panel.
 - **Jellyfin:** collections (without their own rows on the home screen).
 - **Web panel** (port 8484): what is on, what is missing from your library, settings, server status. Works on a phone too, also as a home screen icon.
+- **Setup wizard:** a new install is set up step by step, on a phone too, in English or Polish. It can be run again from **Settings**.
 - **Appearance:** the default orange look, or turquoise, chosen in **Settings**.
 - **Channel logos** next to films in the panel: those of your receiver, Plex or Jellyfin when the guide is theirs, else the ones named in the TV guide file (when the logo is on the same site as the guide).
 - **Missing films:** each one comes with its description and genre from the TV guide and links to IMDb and TMDB (in Polish also Filmweb). With Radarr switched on you also get a poster, running time, original title, ratings (IMDb, TMDB, Trakt, Rotten Tomatoes, Metacritic), a trailer and sorting by rating. A match is certain when the title and year fit, or when the people agree: the guide's characters and actors are named in the film's description, or its director or cast is the same. For a film that is not in your Radarr, the director comes from [Radarr's metadata server](#radarrs-metadata-server) and confirms a film only when no other film found is by that person; another director means the match is not certain. When one film matches but it is not certain, the panel says so. When several or none match, you get search links only.
@@ -211,7 +212,7 @@ To update: `git pull`, then `./proxmox-lxc.sh update 150` (your container number
 
 1. Open the link the installer printed, `http://SERVER-ADDRESS:8484/?code=…`. With Docker it is in `docker compose logs antenarr`: put your computer's address in place of `SERVER-ADDRESS`.
 2. Choose the language and set a password. The code in the link makes sure nobody else on your network can do this before you. Lost the link? It is in the log (`journalctl -u antenarr` or `docker compose logs antenarr`), or just open the panel and type the code from there.
-3. In **Settings**, enter your servers:
+3. A setup wizard opens and takes you through one step at a time: your server, the TV guide, your channels and, if you use it, Radarr (that step can be skipped). Have these at hand:
 
    | Server | Address | Key |
    |---|---|---|
@@ -219,8 +220,9 @@ To update: `git pull`, then `./proxmox-lxc.sh update 150` (your container number
    | Jellyfin | `http://ADDRESS:8096` | an API key from the Dashboard (API Keys) |
    | Radarr | `http://ADDRESS:7878`, a path such as `/films` is fine | the API key from Radarr (Settings, General) |
 
-4. Save, tick your film libraries and save again.
-5. Under **TV guide**, choose your country and a ready guide, give your own link, or pick your receiver, Plex or Jellyfin (in Polish a guide is chosen already). Save, then pick your channels.
+4. At the end the wizard shows what it found, or says which step to correct.
+
+Everything else is in **Settings**. **Setup wizard** there runs it again and keeps your present settings.
 
 After saving the Radarr address and key, also choose a quality profile and folder. "Show in Radarr" opens the address above in your browser; if the browser cannot open it (for example `localhost` or a container name), fill in the optional address for links. Radarr's search checks TV titles one by one, so the first time the list fills up over a dozen minutes or so. Answers are remembered for a week. Ratings and links come from Radarr, with no extra accounts. The panel downloads small posters from `image.tmdb.org`, keeps them in its state folder (`tmdb-…` files) and serves them to the browser only after sign-in.
 

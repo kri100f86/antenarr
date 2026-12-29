@@ -197,6 +197,24 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
 .channels{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;grid-auto-rows:38px;max-height:260px;overflow:auto;padding-right:4px}
 .channels .check{overflow:hidden;white-space:nowrap}
 .channels [hidden]{display:none}
+/* Setup wizard */
+.wizard{max-width:680px;margin:0 auto;padding:18px 16px 40px;display:flex;flex-direction:column;gap:16px}
+.wiztop{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.wiztop .brand{padding:0}
+.wizard h1{font-size:22px;letter-spacing:-.01em}
+.steps{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:6px;margin-top:-8px}
+.steps span{height:5px;border-radius:5px;background:var(--line)}
+.steps span.on{background:var(--a)}
+.wizard form{display:flex;flex-direction:column;gap:14px}
+.wizard .chips{margin:0}
+.wizard .channels{max-height:48vh}
+.wizard .grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
+.wiznav{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.wiznav .grow{flex:1}
+.empty .wiznav{justify-content:center}
+ul.found{list-style:none;gap:10px}
+.found li{display:flex;gap:10px;align-items:center}.found li svg{color:var(--a)}
+.wizlink{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-bottom:16px}
 .savebar{grid-column:1/-1;position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:14px;align-items:center;padding:14px 0;background:linear-gradient(rgba(6,9,11,0),var(--bg) 35%);z-index:3}
 #account{margin-top:4px}
 
@@ -265,6 +283,8 @@ input:focus,select:focus{border-color:var(--a);outline:2px solid var(--a-soft);o
   .savebar{bottom:62px}
   .savebar .btn{flex:1;min-height:46px}
   .savebar .note{display:none}
+  .wizard .chips{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .wiznav .btn{flex:1;min-height:46px}.wiznav .grow{display:none}
 }
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.spin{animation:none}*{transition:none!important}}
 """

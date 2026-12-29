@@ -2933,7 +2933,8 @@ class LanguageTest(Base):
         self.engine.run()
         pages = [self.ask("GET", "/").text]  # the sign-in page
         self.login()
-        for path in ("/", "/missing", "/missing?order=rating", "/settings", "/nothing-here", "/manifest.webmanifest"):
+        for path in ("/", "/missing", "/missing?order=rating", "/settings", "/setup", "/setup?step=guide",
+                     "/setup?step=channels", "/setup?step=radarr", "/setup?step=done", "/nothing-here", "/manifest.webmanifest"):
             pages.append(self.ask("GET", path).text)
         pages.append(self.ask("POST", "/settings", self.form(plex_url="x", radarr_url="x", epg_url="x",
                                                              channel=None, days="x")).text)

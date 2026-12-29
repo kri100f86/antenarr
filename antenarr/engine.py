@@ -130,13 +130,14 @@ class Engine:
             status = {"at": now, "errors": [], "servers": {}, "rows": {}, "missing": [], "days": cfg["days"]}
             guide = tvguide.chosen(cfg)
             if not guide:
-                return self.keep(status, i18n.t("No TV guide yet: choose one in Settings."))
+                return self.keep(status, i18n.t("No TV guide yet: choose one in Settings."), "guide")
             try:
                 tvguide.download(cfg)
             except Exception as e:
                 status["errors"].append(i18n.t("TV guide unavailable: {error}", error=reason(e)))
+                status["fix"] = "guide"
             if not cfg["channels"]:
-                return self.keep(status, i18n.t("No channels selected: choose them in Settings."))
+                return self.keep(status, i18n.t("No channels selected: choose them in Settings."), "channels")
             if gone := tvguide.lost(cfg):  # one the guide never had is only told in Settings
                 status["lacking"] = i18n.n(len(gone), "{count} selected channel has disappeared from the TV guide: {names}. "
                                            "No new films will come from it; untick it in Settings to hide this.",
@@ -147,9 +148,9 @@ class Engine:
             films = epg.films(cfg["channels"])
             if not films and epg.channels():
                 return self.keep(status, i18n.t("No films on the selected channels: a film is recognised by its category "
-                                                "in the TV guide. Collections are unchanged."))
+                                                "in the TV guide. Collections are unchanged."), "channels")
             if not films or max(f["stop"] for f in films) < now:
-                return self.keep(status, i18n.t("The TV guide is empty or out of date; collections are unchanged."))
+                return self.keep(status, i18n.t("The TV guide is empty or out of date; collections are unchanged."), "guide")
             self.airing = {radarr.film_key(f) for f in films}
             rows = windows(films, now, cfg["day_start"], cfg["days"])
             links, posters, found, failed = {}, {}, set(), set()
@@ -195,11 +196,12 @@ class Engine:
                     log.warning("station logos: %s", reason(e))
             return status
 
-    def keep(self, status, error):
-        """A pass that cannot run: the panel keeps showing what is still in the collections."""
+    def keep(self, status, error, fix):
+        """A pass that cannot run: the panel keeps showing what is still in the collections.
+        fix: the step of the setup wizard that helps."""
         status["errors"].append(error)
         self.status = dict(dict(status, at=None),
-                           **dict(self.status, errors=status["errors"], lacking=status.get("lacking")))
+                           **dict(self.status, errors=status["errors"], lacking=status.get("lacking"), fix=fix))
         return self.status
 
     def server(self, kind, cls, cfg, state, rows, films, links, posters, found, failed, status, force, dry):

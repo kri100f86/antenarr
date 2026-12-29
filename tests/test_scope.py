@@ -14,7 +14,8 @@ class ScopeTest(base.Base):
         self.engine.run()
         self.login()
         pages = "".join(re.sub(r"(?s)<(style|script|svg)\b.*?</\1>", "", self.ask("GET", path).text)
-                        for path in ("/", "/missing", "/settings"))
+                        for path in ("/", "/missing", "/settings", "/setup", "/setup?step=guide",
+                                     "/setup?step=channels", "/setup?step=radarr", "/setup?step=done"))
         self.assertIn("Nieobecny", pages)  # the missing film is listed
         self.assertIn('name="radarr_on"', pages)
         self.assertNotRegex(pages, r"(?i)\bnagr|record|DVR")

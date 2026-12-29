@@ -4,7 +4,7 @@ import urllib.error, urllib.parse, zlib
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config, details, epg, guides, i18n, logos, radarr, receiver, thanks, tvguide
+from . import config, details, epg, guides, i18n, logos, radarr, receiver, thanks, tvguide, wizard
 from .i18n import mark, t
 from .look import CSS, JS, SPRITE
 from .match import norm
@@ -323,7 +323,8 @@ def film_card(f, pictures, dated=False):
 def unready(cfg):
     """What still has to be set up before films appear."""
     ready = [cfg[kind] for kind in KINDS if cfg[kind]["on"] and cfg[kind]["url"] and cfg[kind]["key"]]
-    link = f'<a class="btn primary" href="/settings">{e(t("Go to Settings"))}</a>'
+    link = (f'<div class="wiznav"><a class="btn primary" href="/setup">{e(t("Set up step by step"))}</a>'
+            f'<a class="btn" href="/settings">{e(t("Go to Settings"))}</a></div>')
     if not ready:
         return empty("server", t("No server connected"), t("Connect Plex or Jellyfin to see films from your library."), link)
     if not any(s["libraries"] for s in ready):
@@ -701,8 +702,9 @@ def receiver_fields(cfg, stored):
     return body
 
 
-def guide_picker(cfg, stored, link):
-    """The country and its ready TV guides, a link of one's own, the receiver or a server. link: what the link field shows."""
+def guide_picker(cfg, stored, link, servers=None):
+    """The country and its ready TV guides, a link of one's own, the receiver or a server. link: what the link field shows.
+    servers: in the setup wizard, the connected ones; only their guides are offered there."""
     url, box, own = cfg["epg_url"], cfg["guide"] == "receiver", cfg["guide"] in tvguide.OWN
     current = guides.country_of(url, cfg["guide_country"])
     shown = current or ("PL" if i18n.language() == "pl" else "")
@@ -722,9 +724,11 @@ def guide_picker(cfg, stored, link):
     body += radio("own", t("Own link"), checked=not own and bool(url) and not current, extra=' id="own"')
     note = t("Films from the guide of your receiver, about a week ahead. Antenarr remembers the past days itself.")
     body += radio("receiver", t("Decoder (Enigma2)"), note, box, ' id="receiver"')
-    for kind in KINDS:
-        note = t("Films from the TV guide {name} has for live television, with its channel logos. Only read, from the server "
-                 "in the Servers section.", name=kind.capitalize())
+    for kind in KINDS if servers is None else servers:
+        note = (t("Films from the TV guide {name} has for live television, with its channel logos. Only read, from the server "
+                  "in the Servers section.", name=kind.capitalize()) if servers is None else
+                t("Films from the TV guide {name} has for live television, with its channel logos. Only read.",
+                  name=kind.capitalize()))
         body += radio(kind, kind.capitalize(), note, cfg["guide"] == kind)
     body += ('<div id="link">' + field(e(t("XMLTV address")), "epg_url", "" if current else link, "url",
                                       'id="epg_url" placeholder="https://"') + "</div>")
@@ -746,6 +750,8 @@ def settings(engine, token, problems=(), draft=None):
         ("servers", t("Servers")), ("radarr", "Radarr"),
         ("home", t("Home page")), ("rows", t("Rows")), ("guide", t("TV guide")), ("account", t("Account"))))
     body = errors(problems) + (f'<nav class="chips" aria-label="{e(t("Settings sections"))}">{chips}</nav>'
+                               f'<p class="note wizlink"><a class="btn sm" href="/setup">{e(t("Setup wizard"))}</a>'
+                               f'<span>{e(t("The most important settings step by step. Your present ones stay."))}</span></p>'
                                f'<form class="set" id="servers" method="post" action="/settings">{hidden("token", token)}')
     body += language_card(cfg)
     body += "".join(server_card(kind, cls, cfg, stored[kind], draft) for kind, cls in KINDS.items())
@@ -1078,13 +1084,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def login(self):
+    def login(self, location="/"):
         now = time.time()
         for sid in [s for s, (expiry, *_) in list(SESSIONS.items()) if expiry < now]:
             SESSIONS.pop(sid, None)
         sid = secrets.token_urlsafe(32)
         SESSIONS[sid] = (now + SESSION_IDLE, secrets.token_urlsafe(32), now + SESSION_LIFE)
-        self.reply(location="/", cookie=sid)
+        self.reply(location=location, cookie=sid)
 
     def gate(self, problem=(), status=200, language="", code=""):
         """The sign-in page, or the first password page, which also asks for the language and the setup code.
@@ -1169,6 +1175,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.reply("", 404 if inside else 401))
         if not inside:
             return self.gate()
+        if path == "/setup":
+            return self.reply(wizard.page(self.engine, token, query))
         if path == "/radarr":
             q = urllib.parse.parse_qs(query)
             sort = by_rating(q.get("order", [""])[0])
@@ -1238,7 +1246,8 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             TRIES.pop(self.client_address[0], None)
         self.engine.refresh()  # the language decides the row names and, for Polish, the TV guide
-        self.login()
+        new = not any(cfg[kind]["url"] for kind in KINDS)  # only a new password on a set up install: no wizard
+        self.login("/setup" if new else "/")
 
     def rehash(self, password, saved):
         """A password kept from an earlier version gets today's hashing, at the first sign-in."""
@@ -1283,6 +1292,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(location="/")
         if path == "/radarr":
             return self.add_movie(token, value("film"), value("tmdb"), by_rating(value("order")))
+        if path == "/setup":
+            location, body = wizard.send(self.engine, token, form)
+            return self.reply(location=location) if location else self.reply(body)
         if path == "/guide-check":
             return self.reply(json.dumps(guide_check(form)), kind="application/json")
         if path == "/settings":
