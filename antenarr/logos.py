@@ -1,7 +1,8 @@
-"""Station logos: addresses from the TV guide, images in the state directory. The browser gets them from the panel."""
-import hashlib, logging, os, re, time, urllib.error, urllib.parse, urllib.request
+"""Station logos: from the receiver or server the guide is from, else the address in the TV guide. Images are kept
+in the state directory and the browser gets them from the panel."""
+import functools, hashlib, logging, os, re, time, urllib.error, urllib.parse, urllib.request
 
-from . import config, epg, i18n, net
+from . import config, epg, i18n, net, tvguide
 from .servers import reason
 
 log = logging.getLogger("antenarr")
@@ -39,37 +40,50 @@ def address(src, epg_url):
     return f"{home.scheme}://{home.netloc}{path}"
 
 
-def fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "antenarr/1.0", "Accept": "image/*"})
-    with net.PUBLIC.open(req, timeout=10) as r:
-        data = r.read(MAX_LOGO + 1)
+def checked(data):
     if len(data) > MAX_LOGO or not kind_of(data):
         raise ValueError(i18n.t("this is not an image, or it is too big"))
     return data
 
 
-def update(channels, epg_url):
-    """Downloads missing logos of the selected channels and removes unneeded ones. logos.json: channel name -> image name."""
-    icons, ready, wanted, end = epg.icons(channels), {}, set(), time.monotonic() + ROUND
+def fetch(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "antenarr/1.0", "Accept": "image/*"})
+    with net.PUBLIC.open(req, timeout=10) as r:
+        return checked(r.read(MAX_LOGO + 1))
+
+
+def update(cfg):
+    """Downloads missing logos of the selected channels and removes unneeded ones. logos.json: channel name -> image name.
+    The logo of the receiver or server the guide is from goes first, then the one of the address in the guide."""
+    channels = cfg["channels"]
+    icons, own, ready, wanted = epg.icons(channels), tvguide.logos(cfg), {}, set()
+    end, silent = time.monotonic() + ROUND, set()  # silent: where nothing answers, tried again in the next pass
     for channel, called in zip(channels, epg.shown(channels)):
-        url = address(icons.get(channel) or "", epg_url)
-        if not url:
-            continue
-        name, now = hashlib.sha256(url.encode()).hexdigest()[:20], time.time()
-        file = config.path("logo-" + name)
-        wanted.add("logo-" + name)
-        fresh = os.path.exists(file) and now - os.path.getmtime(file) < KEEP
-        if not fresh and time.monotonic() < end and now - FAILED.get(url, 0) > RETRY:
-            try:
-                config.save_bytes("logo-" + name, fetch(url))
-            except Exception as ex:
-                log.warning("logo %s: %s", channel, reason(ex))
-                if isinstance(ex, OSError) and not isinstance(ex, urllib.error.HTTPError):
-                    end = 0  # the site does not answer: next try in the next pass
-                else:
-                    FAILED[url] = now
-        if os.path.exists(file):
-            ready[called] = name
+        url = address(icons.get(channel) or "", cfg["epg_url"])
+        sources = [("own", *own[channel])] if channel in own else []
+        if url:
+            sources.append(("link", url, functools.partial(fetch, url)))
+        found = None
+        for site, what, get in sources:
+            name, now = hashlib.sha256(what.encode()).hexdigest()[:20], time.time()
+            file = config.path("logo-" + name)
+            wanted.add("logo-" + name)  # also the one not shown: it comes back with its guide
+            if found:
+                continue
+            fresh = os.path.exists(file) and now - os.path.getmtime(file) < KEEP
+            if not fresh and site not in silent and time.monotonic() < end and now - FAILED.get(what, 0) > RETRY:
+                try:
+                    config.save_bytes("logo-" + name, checked(get()))
+                except Exception as ex:
+                    log.warning("logo %s: %s", channel, reason(ex))
+                    if isinstance(ex, OSError) and not isinstance(ex, urllib.error.HTTPError):
+                        silent.add(site)
+                    else:
+                        FAILED[what] = now
+            if os.path.exists(file):
+                found = name
+        if found:
+            ready[called] = found
     for name in os.listdir(config.STATE_DIR):
         if name.startswith("logo-") and NAME.fullmatch(name[5:]) and name not in wanted:
             os.remove(config.path(name))

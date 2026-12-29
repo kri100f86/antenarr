@@ -298,7 +298,8 @@ q.onkeydown=ev=>{if(ev.key==='Enter')ev.preventDefault()}}
 const country=document.getElementById('country');
 if(country){const link=document.getElementById('epg_url'),warn=document.getElementById('switched'),typed=link.value,
 picked=()=>(document.querySelector('input[name=guide]:checked')||{}).value,old=picked();
-const check=()=>{const box=picked()==='receiver';document.getElementById('box').hidden=!box;document.getElementById('link').hidden=box;
+const check=()=>{const v=picked(),box=v==='receiver';document.getElementById('box').hidden=!box;
+document.getElementById('link').hidden=box||v==='plex'||v==='jellyfin';
 if(warn)warn.hidden=!old||picked()===old&&!(old==='own'&&link.value!==typed)};
 const show=()=>{for(const l of all('.guides'))l.hidden=l.dataset.country!==country.value};
 for(const h of all('.guides h3'))h.remove();

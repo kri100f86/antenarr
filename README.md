@@ -6,7 +6,7 @@
 
 <p align="center"><strong>The ads just hijacked your film? Your own copy is waiting in Plex or Jellyfin.</strong></p>
 
-> **This is a trial version (branch `beta`).** It adds a choice of ready TV guides by country, the TV guide of an Enigma2 receiver and the "Thanks to Antenarr" page, and it may still change. To try it, get this branch: `git clone -b beta https://github.com/kri100f86/antenarr.git`, then follow [Installation](#installation).
+> **This is a trial version (branch `beta`).** It adds a choice of ready TV guides by country, the TV guide of an Enigma2 receiver, Plex or Jellyfin with its channel logos, and the "Thanks to Antenarr" page, and it may still change. To try it, get this branch: `git clone -b beta https://github.com/kri100f86/antenarr.git`, then follow [Installation](#installation).
 
 **Scene one.** You are watching a film on TV. Right at the good part: ads. You open Plex or Jellyfin and there it is, in the **Now on TV** row, ready to play. No hunting through a thousand titles.
 
@@ -50,13 +50,13 @@ All films, channels and posters here are made up (sample data).
 - **Jellyfin:** collections (without their own rows on the home screen).
 - **Web panel** (port 8484): what is on, what is missing from your library, settings, server status. Works on a phone too, also as a home screen icon.
 - **Appearance:** the default orange look, or turquoise, chosen in **Settings**.
-- **Channel logos** next to films in the panel, taken from the TV guide file (when the logo is on the same site as the guide).
+- **Channel logos** next to films in the panel: those of your receiver, Plex or Jellyfin when the guide is theirs, else the ones named in the TV guide file (when the logo is on the same site as the guide).
 - **Missing films:** each one comes with its description and genre from the TV guide and links to IMDb and TMDB (in Polish also Filmweb). With Radarr switched on you also get a poster, running time, original title, ratings (IMDb, TMDB, Trakt, Rotten Tomatoes, Metacritic), a trailer and sorting by rating. A match is certain when the title and year fit, or when the people agree: the guide's characters and actors are named in the film's description, or its director or cast is the same. For a film that is not in your Radarr, the director comes from [Radarr's metadata server](#radarrs-metadata-server) and confirms a film only when no other film found is by that person; another director means the match is not certain. When one film matches but it is not certain, the panel says so. When several or none match, you get search links only.
 - **Radarr** (optional, off by default): an "Add to Radarr" button next to missing films, plus the state of the film in Radarr and, for a film that is already there, a "Show in Radarr" button that opens its page in a new tab. Nothing is added by itself, and when several films match, you pick the right one. Films you have under a different title are recognised by their TMDB number and shown in the rows.
 - **Thanks to Antenarr** ("Dzięki Antenarr"): a page with the films that Antenarr itself added to Radarr, when Radarr did not have them: how many are already in your library, which are still waiting, when each was added, and buttons to Plex, Jellyfin and Radarr. The list is kept for good and counts from the day this version was installed; nothing earlier is guessed.
 - **Home page:** in Settings you tick what the panel's front page shows: number tiles and each row. This changes only the Antenarr view, never the collections in Plex and Jellyfin.
 - **Channels, rows and their names, number of days, refresh interval:** all set in the panel.
-- **TV guide:** in **Settings** choose your country and one of the ready free guides, or give your own link: any XMLTV address, a plain file or packed (`.gz`, `.xz`, `.zip`). In Polish the default is [EPG.ovh](https://epg.ovh). Each guide names channels its own way, so after a change check the ticked channels: the panel tells you which of them the new guide lacks. See [Tested TV guides](#tested-tv-guides). With an Enigma2 receiver you can take the programme from the receiver instead: see [The guide of your receiver](#the-guide-of-your-receiver).
+- **TV guide:** in **Settings** choose your country and one of the ready free guides, or give your own link: any XMLTV address, a plain file or packed (`.gz`, `.xz`, `.zip`). In Polish the default is [EPG.ovh](https://epg.ovh). Each guide names channels its own way, so after a change check the ticked channels: the panel tells you which of them the new guide lacks. See [Tested TV guides](#tested-tv-guides). You can also take the programme from an Enigma2 receiver, or from the live television of your Plex or Jellyfin: see [The guide of your receiver](#the-guide-of-your-receiver) and [The guide of Plex or Jellyfin](#the-guide-of-plex-or-jellyfin).
 
 Antenarr needs only Python 3, no extra libraries. It talks to Plex and Jellyfin through their APIs on your local network and never touches your film files.
 
@@ -92,8 +92,18 @@ An Enigma2 receiver (with OpenWebif) has its own TV guide. In **Settings**, unde
 - **Films** are the programmes that the broadcaster marks as film or drama and that last at least an hour. Numbered episodes of series are left out, though a stray one may slip in. Year and director are there only when the broadcaster puts them in the description.
 - **Ahead:** as far as the receiver has its guide, often about a week.
 - **Past days:** the receiver forgets what has been on, so Antenarr remembers it itself. When you switch, the films that are already over are taken from the guide by link you used until then, if it had them; without one, the rows for the past days fill up day by day.
-- **Logos** come from the guide by link you used before, when it had them.
-- **Going back:** pick the previous guide again and save. Your address and the channels you had ticked for it come back.
+- **Logos** are the channel icons of the receiver (picons). A channel that has only the default icon gets the logo from the guide by link you used before, when it had one.
+- **Going back:** pick the previous guide again and save. Your address and the channels you had ticked for it come back, with their logos.
+
+## The guide of Plex or Jellyfin
+
+With live television set up in your Plex or Jellyfin, the server has a TV guide of its own (Plex needs Plex Pass for live television). In **Settings**, under **TV guide**, pick **Plex** or **Jellyfin** and save. The address and the token or key are the ones from the **Servers** section; the rows in that server do not have to be switched on. Antenarr only reads: it creates, changes and records nothing there.
+
+- **Channels** are those of the server's live television (in Plex: the ones matched when you set it up, often fewer than a guide by link has). Your ticked channels are matched by name; the panel tells you which of them are not there.
+- **Films:** Plex lists films separately and those are taken. Jellyfin does not mark them, so they are recognised by genre and a length of at least an hour, without episodes of series; a stray one may slip in. Jellyfin names no director or actors, so films with the same title are harder to tell apart.
+- **Ahead:** as far as the server has downloaded its guide, up to 7 days.
+- **Past days:** as with the receiver, Antenarr remembers them itself.
+- **Logos** are those of the server's channels, else the ones from your previous guide. Plex keeps many of them on its own site; your Plex server fetches them for Antenarr.
 
 ## Installation
 
@@ -172,7 +182,7 @@ To update: `git pull`, then `./proxmox-lxc.sh update 150` (your container number
    | Radarr | `http://ADDRESS:7878`, a path such as `/films` is fine | the API key from Radarr (Settings, General) |
 
 4. Save, tick your film libraries and save again.
-5. Under **TV guide**, choose your country and a ready guide, give your own link, or pick your receiver (in Polish a guide is chosen already). Save, then pick your channels.
+5. Under **TV guide**, choose your country and a ready guide, give your own link, or pick your receiver, Plex or Jellyfin (in Polish a guide is chosen already). Save, then pick your channels.
 
 After saving the Radarr address and key, also choose a quality profile and folder. "Show in Radarr" opens the address above in your browser; if the browser cannot open it (for example `localhost` or a container name), fill in the optional address for links. Radarr's search checks TV titles one by one, so the first time the list fills up over a dozen minutes or so. Answers are remembered for a week. Ratings and links come from Radarr, with no extra accounts. The panel downloads small posters from `image.tmdb.org`, keeps them in its state folder (`tmdb-…` files) and serves them to the browser only after sign-in.
 

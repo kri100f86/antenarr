@@ -4,7 +4,7 @@ import urllib.error, urllib.parse, zlib
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config, details, epg, guides, i18n, logos, radarr, receiver, thanks
+from . import config, details, epg, guides, i18n, logos, radarr, receiver, thanks, tvguide
 from .i18n import mark, t
 from .look import CSS, JS, SPRITE
 from .match import norm
@@ -699,8 +699,8 @@ def receiver_fields(cfg, stored):
 
 
 def guide_picker(cfg, stored, link):
-    """The country and its ready TV guides, a link of one's own, or the receiver. link: what the link field shows."""
-    url, box = cfg["epg_url"], cfg["guide"] == "receiver"
+    """The country and its ready TV guides, a link of one's own, the receiver or a server. link: what the link field shows."""
+    url, box, own = cfg["epg_url"], cfg["guide"] == "receiver", cfg["guide"] in tvguide.OWN
     current = guides.country_of(url, cfg["guide_country"])
     shown = current or ("PL" if i18n.language() == "pl" else "")
     options = "" if shown else f'<option value="">{e(t("Choose a country"))}</option>'
@@ -714,11 +714,15 @@ def guide_picker(cfg, stored, link):
     body = f'<label class="field">{e(t("Country"))}<select id="country" name="guide_country">{options}</select></label>'
     for code, name, items in guides.COUNTRIES:  # the script leaves the chosen country only
         body += (f'<div class="guides" data-country="{code}" role="group" aria-label="{e(t(name))}"><h3>{e(t(name))}</h3>'
-                 + "".join(radio(g.url, g.name, guides.notes(g), not box and code == current and g.url == url)
+                 + "".join(radio(g.url, g.name, guides.notes(g), not own and code == current and g.url == url)
                            for g in items) + "</div>")
-    body += radio("own", t("Own link"), checked=not box and bool(url) and not current, extra=' id="own"')
+    body += radio("own", t("Own link"), checked=not own and bool(url) and not current, extra=' id="own"')
     note = t("Films from the guide of your receiver, about a week ahead. Antenarr remembers the past days itself.")
     body += radio("receiver", t("Decoder (Enigma2)"), note, box, ' id="receiver"')
+    for kind in KINDS:
+        note = t("Films from the TV guide {name} has for live television, with its channel logos. Only read, from the server "
+                 "in the Servers section.", name=kind.capitalize())
+        body += radio(kind, kind.capitalize(), note, cfg["guide"] == kind)
     body += ('<div id="link">' + field(e(t("XMLTV address")), "epg_url", "" if current else link, "url",
                                       'id="epg_url" placeholder="https://"') + "</div>")
     return body + f'<div id="box">{receiver_fields(cfg, stored)}</div>'
@@ -729,7 +733,7 @@ def settings(engine, token, problems=(), draft=None):
     stored = config.load()
     cfg = draft or stored
     known = epg.names()
-    source = receiver.chosen(stored)
+    source = tvguide.chosen(stored)
     ready = epg.current(source)  # not right after a change of the guide: the old list is still on disk
     every = cfg["channels"] + [c for c in known if ready and c not in cfg["channels"]]
     often = collections.Counter(known.values())  # two channels with one name are told apart by the identifier
@@ -758,7 +762,7 @@ def settings(engine, token, problems=(), draft=None):
              + "</div></section>")
     body += (f'<section class="card" id="guide"><h2>{icon("antenna")}{e(t("TV guide"))}<span class="pill">'
              f'{e(i18n.n(len(cfg["channels"]), "{count} selected", "{count} selected"))}</span></h2>')
-    changed = receiver.chosen(cfg) != source
+    changed = tvguide.chosen(cfg) != source
     # a new address in a form with errors is what the user has just typed
     body += guide_picker(cfg, stored, cfg["epg_url"] if cfg["epg_url"] != stored["epg_url"] else masked(cfg["epg_url"]))
     body += f'<p class="note">{e(t("The listed guides are services of others, with their own terms, for your own use."))}</p>'
@@ -768,16 +772,16 @@ def settings(engine, token, problems=(), draft=None):
                     "are kept for the way back.")
         body += (f'<div class="err" role="alert" id="switched"{"" if changed else " hidden"}>{icon("alert")}'
                  f'<span>{e(warning)}</span></div>')
-    if not receiver.chosen(cfg):
+    if not tvguide.chosen(cfg):
         body += f'<p class="note">{e(t("Choose a TV guide or type your own link, then save. Channels appear here after that."))}</p>'
     elif source and not ready:
         wait = t("The channel list of this guide is not downloaded yet. Reload the page in a moment; "
                  "if this stays, the start page says why.")
         body += f'<p class="note">{e(wait)}</p>'
-    if gone := epg.missing(source, stored["channels"]):
+    if gone := tvguide.missing(stored):
         names = ", ".join(labels.get(c, c) for c in gone[:10]) + (", …" if len(gone) > 10 else "")
-        body += errors([i18n.n(len(gone), "{count} ticked channel is not in this TV guide: {names}. Its films are not shown.",
-                               "{count} ticked channels are not in this TV guide: {names}. Their films are not shown.",
+        body += errors([i18n.n(len(gone), "{count} ticked channel is not in this TV guide: {names}. No new films will come from it.",
+                               "{count} ticked channels are not in this TV guide: {names}. No new films will come from them.",
                                names=names)])
     search = e(t("Search channels"))
     body += (f'<div class="search">{icon("search")}<input type="search" id="search" placeholder="{search} ({len(every)})" '
@@ -828,14 +832,15 @@ def save_receiver(form, s):
 
 def guide_key(source):
     """Under which the ticks of a guide are kept. The address can carry a token: it is not written again."""
-    return "receiver" if source.startswith("receiver:") else epg.source(source)
+    kind = source.partition(":")[0]
+    return kind if kind in tvguide.OWN else epg.source(source)
 
 
 def save_settings(form):
     """Returns (list of problems, settings from the form); without problems it saves them."""
     cfg, problems = config.load(), []
     one = lambda name, default="": form.get(name, [default])[0].strip()
-    before = receiver.chosen(cfg)
+    before = tvguide.chosen(cfg)
     for kind in (*KINDS, "radarr"):
         s = cfg[kind]
         url, key = one(f"{kind}_url").rstrip("/"), one(f"{kind}_key")
@@ -883,10 +888,14 @@ def save_settings(form):
     problems += save_receiver(form, cfg["enigma2"])
     url, picked = one("epg_url"), one("guide")
     if picked:  # no choice in a page opened before an update
-        cfg["guide"] = "receiver" if picked == "receiver" else ""
-    if cfg["guide"] == "receiver":  # the link stays as it is, for the way back
-        if not cfg["enigma2"]["url"]:
-            problems.append(t("Receiver: enter the address."))
+        cfg["guide"] = picked if picked in tvguide.OWN else ""
+    if cfg["guide"] in tvguide.OWN:  # the link stays as it is, for the way back
+        if cfg["guide"] == "receiver":
+            if not cfg["enigma2"]["url"]:
+                problems.append(t("Receiver: enter the address."))
+        elif not (cfg[cfg["guide"]]["url"] and cfg[cfg["guide"]]["key"]):
+            problems.append(t("{name}: for its TV guide, type the address and the token or key in the Servers section.",
+                              name=cfg["guide"].capitalize()))
     else:
         if picked in guides.URLS:  # a ready guide from the list; "own" and pages opened before an update use the field
             url = picked
@@ -899,7 +908,7 @@ def save_settings(form):
             problems.append(t("The TV guide address must start with http:// or https://"))
         cfg["guide_country"] = guides.country_of(url, one("guide_country", cfg["guide_country"]))
         cfg["epg_url"] = url
-    chosen, had, after = form.get("channel", []), cfg["channels"], receiver.chosen(cfg)
+    chosen, had, after = form.get("channel", []), cfg["channels"], tvguide.chosen(cfg)
     switched = bool(before and after) and guide_key(before) != guide_key(after)  # not a new address of one receiver
     returned = cfg["kept_channels"].get(guide_key(after)) if switched else None
     cfg["channels"] = returned or chosen

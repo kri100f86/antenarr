@@ -1,20 +1,12 @@
 """The TV guide of an Enigma2 receiver, read over OpenWebif. Only read: nothing is ever set on the receiver.
+tvguide.py writes it down."""
+import base64, html, re, urllib.error, urllib.parse
 
-It is written down as an ordinary guide file, so the rest of the app treats it like any other. The receiver forgets
-what has been on, so the films that have started are remembered here."""
-import base64, collections, gzip, html, re, time, urllib.error
-import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
-
-from . import config, epg, i18n
-from .match import channel_key
+from . import epg, i18n
 from .servers import Server, reason, timed_out
 
-REFRESH = 3 * 3600  # seconds between readings, as for a guide by link
-KEEP = 8 * 86400  # how long a film that has been on is remembered: the rows and "Missing" go back 7 days
 # "Title 1 (odc. 3)": the receiver numbers films of a cycle and episodes of a series the same way
 EPISODE = re.compile(r"(?:(?<=\S)\s+\d{1,2})?\s*\((?:odc\.|odcinek|ep\.|episode)\s*(\d*)[^)]*\)?\s*$", re.I)
-SERIES = 3  # this many different episode numbers of one title in the guide: a series, not films
 DIRECTOR = re.compile(r"(?mi)^(?:reżyser(?:ia|zy)?|directors?|directed by)\s*:\s*(.+)$")
 CAST = re.compile(r"(?mi)^(?:występują|obsada|cast|starring|actor)\s*:\s*(.+)$")
 # "US,AU, 2013" or "comedy drama (Poland, 2007)"
@@ -25,18 +17,6 @@ ORIGINAL = "Tytuł oryginalny:"
 def address(url):
     """In Settings a bare IP address is enough, with or without a port."""
     return url if not url or "://" in url else "http://" + url
-
-
-def chosen(cfg):
-    """The guide the settings name: its address, or "receiver:" and the receiver's. "" when there is none."""
-    if cfg["guide"] != "receiver":
-        return cfg["epg_url"]
-    return "receiver:" + cfg["enigma2"]["url"] if cfg["enigma2"]["url"] else ""
-
-
-def download(cfg):
-    """Fetches the chosen guide when it is due. True when a new version arrived."""
-    return update(cfg) if cfg["guide"] == "receiver" else epg.download(cfg["epg_url"])
 
 
 def problem(ex):
@@ -87,14 +67,24 @@ class Box(Server):
         return _list(found["services"])
 
     def guide(self):
-        """({channel address: name}, programmes) of the first channel list (bouquet) of the receiver."""
+        """({channel address: (name, logo)}, programmes) of the first channel list (bouquet) of the receiver."""
         lists = (str(x.get("servicereference")) for x in self.services())
         first = next((ref for ref in lists if "FROM BOUQUET" in ref), None)
-        channels = {str(x.get("servicereference")): clean(x.get("servicename"))[:80]
-                    for x in self.services(sRef=first) if broadcast(x.get("servicereference"))} if first else {}
+        channels = {str(x.get("servicereference")): (clean(x.get("servicename"))[:80], picon(x.get("picon")))
+                    for x in self.services(sRef=first, picon=1) if broadcast(x.get("servicereference"))} if first else {}
         if not channels:
             raise RuntimeError(i18n.t("the first channel list of the receiver has no TV channels"))
         return channels, _list(self.call("/api/epgmulti", bRef=first).get("events"))
+
+
+def picon(path):
+    """Where a channel logo is on the receiver. Its default picture stands for no logo."""
+    path = str(path or "")
+    return path if re.fullmatch(r"/picon/[^?#\\\x00-\x1f]{1,200}", path) and ".." not in path else ""
+
+
+def logo(cfg, path):
+    return Box(cfg, timeout=10).image(urllib.parse.quote(path, safe="/%"))[1]
 
 
 def film(event):
@@ -125,106 +115,12 @@ def film(event):
             "genre": genre, "text": epg.shorten(text)}
 
 
-def _known(cfg, saved):
-    """{name key: [identifier, name, logo]} of the guide by link, so that the ticked channels and the logos stay
-    the same with the receiver's guide. Taken while its file is still there, then remembered."""
-    selected = [*cfg["channels"], *(c for ticks in cfg["kept_channels"].values() for c in ticks)]
-    known = dict(saved.get("link") or {})
-    if epg.current(cfg["epg_url"]):
-        icons, fresh = epg.every_icon(), {}
-        for ident, name in epg.names().items():
-            key = channel_key(name)
-            if key and (key not in fresh or ident in selected):
-                fresh[key] = [ident, name, icons.get(ident, "")]
-        known.update(fresh)
-    for name in selected:  # no guide by link so far: the ticked names are all there is
-        if channel_key(name):
-            known.setdefault(channel_key(name), [name, name, ""])
-    return known
-
-
-def _films(events, stations):
-    """{(channel key, start): film} of the films among the receiver's programmes."""
-    found = [(key, f) for e in events if (key := stations.get(str(e.get("sref")))) and (f := film(e))]
-    episodes = collections.defaultdict(set)
-    for _, f in found:
-        if f["episode"]:
-            episodes[f["title"]].add(f["episode"])
-    return {(key, f["start"]): dict(f, key=key) for key, f in found if len(episodes.get(f["title"], ())) < SERIES}
-
-
-def _from_link(cfg, known, keys, now):
-    """Films that are over, from the guide by link while its file is still there, i.e. at the moment of switching:
-    the receiver no longer has them, and the rows of the past days would start empty."""
-    if not epg.current(cfg["epg_url"]):
-        return []
-    fields = ("start", "stop", "title", "year", "dir", "cast", "text")
-    return [dict({x: f[x] for x in fields}, key=channel_key(f["ch"]), genre=f["cat"])
-            for f in epg.ended([known[key][0] for key in keys if key in known], now)]
-
-
-def _same(a, b):
-    """One broadcast: the same channel and mostly the same time, whatever the title and the exact hour."""
-    return a["key"] == b["key"] and min(a["stop"], b["stop"]) - max(a["start"], b["start"]) > (a["stop"] - a["start"]) / 2
-
-
-def _stamp(ts):
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y%m%d%H%M%S +0000")
-
-
-def _write(listed, films):
-    """listed: {channel key: [identifier, name, logo]}. The guide file, in XMLTV."""
-    root = ET.Element("tv", {"generator-info-name": "antenarr: Enigma2"})
-    for ident, name, logo in listed.values():
-        channel = ET.SubElement(root, "channel", id=ident)
-        ET.SubElement(channel, "display-name").text = name
-        if logo:
-            ET.SubElement(channel, "icon", src=logo)
-    for f in sorted(films, key=lambda f: (f["start"], f["key"])):
-        entry = ET.SubElement(root, "programme", start=_stamp(f["start"]), stop=_stamp(f["stop"]), channel=listed[f["key"]][0])
-        ET.SubElement(entry, "title").text = f["title"]
-        ET.SubElement(entry, "desc").text = f["text"]
-        people = ET.SubElement(entry, "credits")
-        for tag, names in (("director", f["dir"]), ("actor", f["cast"])):
-            for name in names:
-                ET.SubElement(people, tag).text = name
-        if f["year"]:
-            ET.SubElement(entry, "date").text = str(f["year"])
-        for kind in ("Film", f["genre"]):
-            if kind:
-                ET.SubElement(entry, "category").text = kind
-    config.save_bytes("epg.gz", gzip.compress(ET.tostring(root, encoding="utf-8", xml_declaration=True), 6))
-
-
-def update(cfg):
-    """Reads the receiver's guide at most once in 3 hours and writes it down as a guide file."""
-    source, meta = epg.source(chosen(cfg)), config.load_json("epg.json", {})
-    if epg.current(chosen(cfg)) and time.time() - meta.get("checked", 0) < REFRESH:
-        return False
-    saved = config.load_json("receiver.json", {})
-    known = _known(cfg, saved)  # before the file of the guide by link is replaced
+def read(cfg):
+    """What tvguide.py writes down: ({channel: (name, logo)}, [(channel, film)])."""
     try:
-        channels, events = Box(cfg["enigma2"]).guide()
+        channels, events = Box(cfg).guide()
     except Exception as ex:
         raise RuntimeError(problem(ex)) from None
     if not events:  # e.g. just after a restart: the guide at hand is better than an empty one
         raise RuntimeError(i18n.t("the receiver has no TV guide yet"))
-    stations, listed = {}, {}  # channel address -> name key; name key -> channel in the file
-    for ref, name in channels.items():
-        if key := channel_key(name):
-            stations[ref] = key
-            listed.setdefault(key, known.get(key) or [name, name, ""])
-    now, films = time.time(), _films(events, stations)
-    # what the receiver has forgotten
-    for f in [*(saved.get("films") or []), *_from_link(cfg, known, set(stations.values()), now)]:
-        if now - KEEP < f["start"] <= now and not any(_same(f, x) for x in films.values()):
-            films[f["key"], f["start"]] = f
-    for f in films.values():  # a channel gone from the list keeps its past films
-        if f["key"] not in listed:
-            listed[f["key"]] = known.get(f["key"]) or [f["channel"], f["channel"], ""]
-    for key, f in films.items():
-        f["channel"] = listed[key[0]][1]
-    _write(listed, films.values())
-    config.save_json("receiver.json", {"link": known, "films": list(films.values())})
-    config.save_json("epg.json", {"source": source, "checked": now, "etag": None})
-    return True
+    return channels, [(str(e.get("sref")), f) for e in events if (f := film(e))]

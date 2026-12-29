@@ -98,8 +98,17 @@ def plex(h, path, q, body):
     box = lambda **kw: h.send({"MediaContainer": kw})
     if path == "/":
         return box(machineIdentifier="m1", friendlyName="Testowy", version="1.0-x")
+    guides = getattr(s, "guides", {})  # guide identifier -> (lineup channels, broadcasts of the grid)
     if path == "/livetv/dvrs":
-        return box(size=s.dvrs)
+        return box(size=s.dvrs or len(guides), **({"Dvr": [{"epgIdentifier": g} for g in guides]} if guides else {}))
+    m = re.fullmatch(r"/([\w.:]+)/(lineups/dvr/channels|grid)", path)
+    if m and m[1] in guides:
+        channels, shown = guides[m[1]]
+        if m[2] != "grid":
+            return box(Channel=channels)
+        assert q["type"] == "1", "not the films only"
+        return box(Metadata=[dict(x, Media=media) for x in shown if (media := [
+            a for a in x["Media"] if a["beginsAt"] <= int(q["beginsAt<"]) and a["endsAt"] >= int(q["endsAt>"])])])
     if path == "/library/sections":
         return box(Directory=[{"key": "1", "title": "Filmy", "type": "movie"}, {"key": "2", "title": "Seriale", "type": "show"}])
     if re.fullmatch(r"/library/sections/\d+/all", path):
@@ -168,6 +177,10 @@ def jellyfin(h, path, q, body):
         return h.send({}, status=414)
     if path == "/System/Info":
         return h.send({"ServerName": "Jelly", "Version": "10", "LocalAddress": s.url})
+    if path == "/LiveTv/Channels":
+        return h.send({"Items": s.live, "TotalRecordCount": len(s.live)})
+    if path == "/LiveTv/Programs" and "startIndex" in q:
+        return guide_part(h, q)
     if path == "/Users":
         return h.send([{"Id": "adm", "Policy": {"IsAdministrator": True}}])
     if path == "/Library/VirtualFolders":
@@ -203,6 +216,15 @@ def jellyfin(h, path, q, body):
         picture = s.pictures.get(m[2])
         return h.send(dict(c, ImageTags={"Primary": name_of(picture[1])} if picture else {}))
     h.send({}, status=404)
+
+
+def guide_part(h, q):
+    """The whole TV guide of Jellyfin, part by part. s.most: how much it gives at once."""
+    s = h.server
+    assert set(q["fields"].split(",")) == {"Genres", "Overview"}
+    found = [p for p in s.shows if p["EndDate"][:19] >= q["minEndDate"][:19] and p["StartDate"][:19] <= q["maxStartDate"][:19]]
+    start, most = int(q["startIndex"]), min(int(q["limit"]), getattr(s, "most", 1000))
+    return h.send({"Items": found[start:start + most], "TotalRecordCount": len(found)})
 
 
 def movie(tmdb, title, year, **more):
@@ -2267,7 +2289,10 @@ def openwebif(h, path, q, body):
     s = h.server
     if s.login and h.headers.get("Authorization") != "Basic " + base64.b64encode(s.login.encode()).decode():
         return h.send({}, status=401)
-    services = lambda items: h.send({"services": [{"servicereference": r, "servicename": n} for r, n in items]})
+    logos = lambda r: {"picon": getattr(s, "picons", {}).get(r, "/images/default_picon.png")} if q.get("picon") else {}
+    services = lambda items: h.send({"services": [dict({"servicereference": r, "servicename": n}, **logos(r)) for r, n in items]})
+    if path.startswith("/picon/"):
+        return h.send(PNG + path.encode(), "image/png")
     if path == "/api/getservices":
         first = ('1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "userbouquet.pl.tv" ORDER BY bouquet', "Polskie")
         second = ('1:7:1:0:0:0:0:0:0:0:FROM BOUQUET "userbouquet.fta.tv" ORDER BY bouquet', "FTA")
@@ -2351,6 +2376,25 @@ class ReceiverTest(Base):
         self.box.seen.clear()
         self.engine.run()
         self.assertEqual(self.box.seen, [])  # not before 3 hours
+
+    def test_logos_of_the_receiver(self):
+        self.box.login = "root:dobre"
+        self.box.picons = {broadcast_ref(1): "/picon/TVP 1.png", broadcast_ref(3): "/picon/1_0_19_3.png"}
+        self.pick(enigma2_login="root", enigma2_password="dobre", channel=["tvp1.pl", "tvp2.pl"])
+        self.box.seen.clear()
+        self.assertEqual(self.engine.run()["errors"], [])
+        logos_now = config.load_json("logos.json", {})
+        self.assertEqual(sorted(logos_now), ["TVP 1"])  # TVP2 has only the default one, and there is no other
+        self.login()
+        self.assertEqual(self.ask("GET", "/logo/" + logos_now["TVP 1"]).data, PNG + b"/picon/TVP%201.png")
+        self.assertEqual([p for _, p, _ in self.box.seen if p.startswith(("/picon/", "/images"))], ["/picon/TVP%201.png?"])
+        os.remove(config.path("guide-source.json"))  # a guide read by an older version: read again at once
+        os.remove(config.path("logos.json"))
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.assertEqual(config.load_json("logos.json", {}), logos_now)
+        self.assertEqual({method for method, _, _ in self.box.seen}, {"GET"})
+        self.assertEqual([receiver.picon(x) for x in ("/picon/../etc/passwd", "/images/default_picon.png",
+                                                       "http://inny/picon/a.png", "/picon/a.png?x=1", None)], [""] * 5)
 
     def test_past_films_are_remembered(self):
         self.pick()
@@ -2440,6 +2484,196 @@ class ReceiverTest(Base):
         self.box.channels = []
         self.assertIn("nie ma kanałów TV", self.read_again()["errors"][0])
         self.assertEqual(self.titles()[0], ("TVP 1", "Miniony Film"))
+
+
+class ServerGuideTest(Base):
+    """The guide of Plex or of Jellyfin, and channel logos of the source of the guide."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = {"/logo/1.png": PNG + b"1", "/logo/2.png": PNG + b"2"}
+        stamp = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y%m%d%H%M%S +0000")
+        channel = lambda ident, name, n: (f'<channel id="{ident}"><display-name>{name}</display-name>'
+                                          f'<icon src="http://127.0.0.1/logo/{n}.png"/></channel>')
+        self.guide = ("<tv>" + channel("tvp1.pl", "TVP 1", 1) + channel("tvp2.pl", "TVP 2", 2)
+                      + f'<programme channel="tvp1.pl" start="{stamp(self.now - 3 * 86400)}" stop="{stamp(self.now - 3 * 86400 + 7200)}">'
+                        '<title>Z linku</title><date>2001</date><category>film</category></programme>'
+                      f'<programme channel="tvp1.pl" start="{stamp(self.now + 3600)}" stop="{stamp(self.now + 7200)}">'
+                        '<title>Jutro z linku</title><category>film</category></programme></tv>').encode()
+
+        def answer(h, path, q, body):
+            if path == "/tv.xml":
+                return h.send(self.guide, "application/xml")
+            h.send(self.files[path], "image/png") if path in self.files else h.send(b"", status=404)
+        self.tv.answer = answer
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
+
+        def show(channel, name, start, genres=("komedia",), length=7200, **more):
+            return dict({"Id": name, "ChannelId": channel, "Name": name, "StartDate": iso(start),
+                         "EndDate": iso(start + length), "Genres": list(genres)}, **more)
+
+        self.jelly.live = [{"Id": "c1", "Name": "TVP 1 HD", "ImageTags": {"Primary": "a1"}},
+                           {"Id": "c2", "Name": "TVP2", "ImageTags": {}},
+                           {"Id": "c3", "Name": "Nowy Kanał", "ImageTags": {"Primary": "a3"}}]
+        self.jelly.shows = [
+            show("c1", "Jeden Film", self.now + 3600, ProductionYear=2013, Overview="Streszczenie."),
+            show("c2", "Drugi Film (2007)", self.now + 9000, ["film obyczajowy"]),
+            show("c3", "Trzeci", self.now - 7200, ["komediodramat"], Overview="comedy (Poland, 1999) rest"),
+            show("c1", "Serial", self.now + 20000, ["serial komediowy"]), show("c1", "Odcinek", self.now + 30000, IsSeries=True),
+            show("c1", "Sezon", self.now + 40000, ParentIndexNumber=2), show("c1", "Przyroda", self.now + 50000, ["film dokumentalny"]),
+            show("c1", "Koncert", self.now + 60000, ["program muzyczny"]), show("c1", "Krótki", self.now + 70000, length=1800),
+            *(show("c1", f"Cykl (odc. {n})", self.now + 80000 + 8000 * n) for n in (1, 2, 3)),
+            show("c1", "Bez gatunku", self.now + 120000, []), show("c1", "Za daleko", self.now + 9 * 86400)]
+        media = lambda start, **on: {"beginsAt": int(start), "endsAt": int(start + 7200), **on}
+        self.plex.guides = {"tv.plex.providers.epg.cloud:13": (
+            [{"id": "p-1", "gridKey": "g1", "title": "TVP 1 HD", "callSign": "TVP1HD", "vcn": "1",
+              "thumb": "https://pictures.example/tvp1.png"},
+             {"id": "p-2", "gridKey": "g2", "title": "TVP 2", "callSign": "TVP2", "vcn": "2"}],
+            [{"title": "Film z Plexa", "year": 2011, "summary": "Opis.", "Genre": [{"tag": "Komedia"}],
+              "Director": [{"tag": "Jan Kos"}], "Media": [media(self.now + 3600, channelID="p-1")]},
+             {"title": "Miniony z Plexa", "Genre": [{"tag": "Dramat"}], "Media": [media(self.now - 9000, channelID="g1")]},
+             {"title": "Drugi z Plexa", "Genre": [{"tag": "Dramat"}],
+              "Media": [media(self.now + 2 * 86400, channelCallSign="TVP2"), media(self.now + 99 * 86400, channelID="p-2")]},
+             {"title": "Dokument", "Genre": [{"tag": "Dokumentalny"}], "Media": [media(self.now + 17000, channelID="p-1")]},
+             {"title": "Obcy kanał", "Media": [media(self.now + 27000, channelID="zz")]}])}
+        cfg = config.load()
+        cfg["channels"] = ["tvp1.pl", "tvp2.pl"]
+        config.save(cfg)
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.login()
+
+    def pick(self, guide, **fields):
+        fields.setdefault("epg_url", self.tv.url + "/tv.xml")
+        fields.setdefault("channel", config.load()["channels"])
+        return self.ask("POST", "/settings", self.form(guide=guide, **fields))
+
+    def read_again(self):
+        config.save_json("epg.json", dict(config.load_json("epg.json", {}), checked=0))
+        return self.engine.run()
+
+    def titles(self, channel="TVP 1"):
+        return sorted(f["title"] for f in epg.films(config.load()["channels"]) if f["ch"] == channel)
+
+    def pictures(self):
+        return config.load_json("logos.json", {})
+
+    def test_films_of_jellyfin(self):
+        self.jelly.most = 4  # the server may give less than asked for
+        self.assertEqual(self.pick("jellyfin").status, 303)
+        self.jelly.seen.clear()
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.assertEqual(epg.names(), {"tvp1.pl": "TVP 1", "tvp2.pl": "TVP 2", "Nowy Kanał": "Nowy Kanał"})
+        films = {f["title"]: f for f in epg.films(["tvp1.pl", "tvp2.pl", "Nowy Kanał"])}
+        self.assertEqual(sorted(films), ["Drugi Film", "Jeden Film", "Trzeci", "Z linku"])
+        self.assertEqual([films[t]["year"] for t in ("Jeden Film", "Drugi Film", "Trzeci")], [2013, 2007, 1999])
+        self.assertEqual((films["Jeden Film"]["text"], films["Jeden Film"]["cat"]), ("Streszczenie.", "komedia"))
+        self.assertEqual({method for method, path, _ in self.jelly.seen if "LiveTv" in path}, {"GET"})
+        self.jelly.seen.clear()
+        self.engine.run()
+        self.assertEqual([p for _, p, _ in self.jelly.seen if "LiveTv" in p], [])  # not before 3 hours
+        self.jelly.shows = [p for p in self.jelly.shows if p["Name"] == "Jeden Film"]  # what has been on is gone
+        self.assertEqual(self.read_again()["errors"], [])
+        self.assertEqual(self.titles(), ["Jeden Film", "Z linku"])
+        cfg = config.load()
+        cfg["channels"] = ["Nowy Kanał"]
+        config.save(cfg)
+        self.assertEqual(self.titles("Nowy Kanał"), ["Trzeci"])
+
+    def test_films_of_plex(self):
+        self.assertEqual(self.pick("plex").status, 303)
+        self.plex.seen.clear()
+        self.assertEqual(self.engine.run()["errors"], [])
+        films = {f["title"]: f for f in epg.films(["tvp1.pl", "tvp2.pl"])}
+        self.assertEqual(sorted(films), ["Drugi z Plexa", "Film z Plexa", "Miniony z Plexa", "Z linku"])
+        first = films["Film z Plexa"]
+        self.assertEqual((first["ch"], first["year"], first["dir"], first["text"], first["cat"]),
+                         ("TVP 1", 2011, ["Jan Kos"], "Opis.", "Komedia"))
+        self.assertEqual(films["Drugi z Plexa"]["ch"], "TVP 2")
+        self.assertEqual({method for method, path, _ in self.plex.seen if "livetv" in path or "epg" in path}, {"GET"})
+        guides, _ = self.plex.guides["tv.plex.providers.epg.cloud:13"]
+        self.plex.guides = {"tv.plex.providers.epg.cloud:13": (guides, [  # Plex forgets what has been on
+            {"title": "Film z Plexa", "Media": [{"beginsAt": int(self.now + 3600), "endsAt": int(self.now + 10800),
+                                                 "channelID": "p-1"}]}])}
+        self.assertEqual(self.read_again()["errors"], [])
+        self.assertEqual(self.titles(), ["Film z Plexa", "Miniony z Plexa", "Z linku"])
+
+    def test_logos_of_the_source_and_back(self):
+        linked = dict(self.pictures())
+        self.assertEqual(sorted(linked), ["TVP 1", "TVP 2"])
+        self.pick("jellyfin")
+        self.jelly.seen.clear()
+        self.engine.run()
+        jellyfin = dict(self.pictures())
+        self.assertNotEqual(jellyfin["TVP 1"], linked["TVP 1"])  # the logo of Jellyfin
+        self.assertEqual(jellyfin["TVP 2"], linked["TVP 2"])  # none there: as before
+        self.assertIn("/Items/c1/Images/Primary", " ".join(p for _, p, _ in self.jelly.seen))
+        self.assertEqual(self.ask("GET", "/logo/" + jellyfin["TVP 1"]).data, self.jelly.poster[1])
+        self.pick("plex")
+        self.plex.seen.clear()
+        self.engine.run()
+        self.assertNotIn(self.pictures()["TVP 1"], (linked["TVP 1"], jellyfin["TVP 1"]))
+        asked = [urllib.parse.parse_qs(urllib.parse.urlsplit(p).query) for _, p, _ in self.plex.seen if "transcode" in p]
+        self.assertEqual([q["url"] for q in asked], [["https://pictures.example/tvp1.png"]])  # through Plex
+        self.files.clear()  # even with the site of the old logos down
+        self.pick("own")
+        self.engine.run()
+        self.assertEqual(self.pictures(), linked)
+
+    def test_logo_of_the_source_fails(self):
+        linked = dict(self.pictures())
+        self.pick("jellyfin")
+        self.jelly.fail = [("GET", "/Images/Primary", 500)]
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.assertEqual(self.pictures(), linked)
+
+    def test_past_days_of_the_guide_before(self):
+        self.pick("jellyfin")
+        self.engine.run()
+        self.pick("plex")
+        self.engine.run()
+        self.assertEqual(self.titles(), ["Film z Plexa", "Miniony z Plexa", "Z linku"])  # not what is still ahead
+        self.assertEqual(self.titles("TVP 2"), ["Drugi z Plexa"])
+
+    def test_a_channel_the_new_guide_lacks_is_told_despite_its_past_films(self):
+        lineup, shown = self.plex.guides["tv.plex.providers.epg.cloud:13"]
+        shown.append({"title": "Stary z Plexa", "Genre": [{"tag": "Dramat"}],
+                      "Media": [{"beginsAt": int(self.now - 9000), "endsAt": int(self.now - 1800), "channelID": "p-2"}]})
+        self.pick("plex")
+        self.assertEqual(self.engine.run()["errors"], [])
+        self.plex.guides = {"tv.plex.providers.epg.cloud:15": (lineup[:1], shown)}  # set up again, with fewer channels
+        self.assertIn("1 wybranego kanału nie ma w programie TV", " ".join(self.read_again()["errors"]))
+        self.assertEqual(self.titles("TVP 2"), ["Stary z Plexa"])
+        self.assertIn("1 zaznaczonego kanału nie ma w tym programie TV: TVP 2.", self.ask("GET", "/settings").text)
+
+    def test_without_a_guide_there(self):
+        self.pick("plex")
+        self.engine.run()
+        good = read("epg.gz")
+        guides, self.plex.guides = self.plex.guides, {}
+        self.assertIn("Plex nie ma programu TV", self.read_again()["errors"][0])
+        self.plex.guides = {g: (c, []) for g, (c, _) in guides.items()}
+        self.assertIn("Plex nie pobrał jeszcze swojego programu TV", self.read_again()["errors"][0])
+        self.plex.fail = [("GET", "/livetv/dvrs", 401)]
+        self.assertIn("Plex: serwer odrzucił token lub klucz (HTTP 401)", self.read_again()["errors"][0])
+        self.assertEqual(read("epg.gz"), good)
+        self.jelly.live = []
+        self.pick("jellyfin")
+        self.assertIn("Jellyfin nie ma kanałów TV", self.engine.run()["errors"][0])
+
+    def test_settings_of_a_server_guide(self):
+        page = self.ask("GET", "/settings").text
+        for kind in ("plex", "jellyfin"):
+            self.assertRegex(page, rf'name="guide" value="{kind}"[^>]*>')
+        r = self.pick("plex", plex_url="", plex_on=None, plex_lib=None)
+        self.assertIn("Plex: żeby brać stąd program TV", r.text)
+        self.assertEqual(config.load()["guide"], "")
+        self.assertEqual(self.pick("plex", plex_on=None).status, 303)  # rows off, the guide all the same
+        self.engine.run()
+        self.assertRegex(self.ask("GET", "/settings").text, r'value="plex" checked>')
+        self.pick("own")
+        cfg = config.load()
+        self.assertEqual(cfg["guide"], "")
+        self.assertEqual(sorted(cfg["kept_channels"]), sorted(["plex", epg.source(self.tv.url + "/tv.xml")]))
 
 
 class LibraryTest(Base):

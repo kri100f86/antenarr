@@ -33,7 +33,7 @@ DEFAULTS = {
     "theme": "default",
     "epg_url": "",
     "guide_country": "",  # which country's list in Settings the address was chosen from
-    "guide": "",  # "receiver": the guide of the Enigma2 receiver below, instead of the address above
+    "guide": "",  # "receiver", "plex" or "jellyfin": the guide of that device or server, instead of the address above
     "channels": [],
     "kept_channels": {},  # the ticks of the guides left, to come back with their guide
     "day_start": 5,

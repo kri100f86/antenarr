@@ -15,8 +15,6 @@ Adding films works with a real Radarr. Rough edges:
 
 ## TV guide
 
-- [ ] **TV guide from Plex.** Read the programme from the DVR set up in your own Plex (probably `/{epgIdentifier}/grid?type=1`), with the provider you chose there. Read only: nothing in Plex is created or changed. It needs Plex Pass and a saved DVR, and what Plex returns has to be checked first.
-- [ ] **TV guide from Jellyfin.** Read the programme of the Live TV set up in your own Jellyfin (`/LiveTv/Programs`). Read only. In one try the genres came in the server's language, about 1 entry in 4 had no year and none was marked as a film (`IsMovie`), so films would be recognised by genre and length.
-- [ ] **Keep past broadcasts.** The rows "yesterday", "two days ago" and "last days" show only what the downloaded guide still lists, and many guides keep one past day or none. The guide of an Enigma2 receiver is already remembered; guides by link are not.
+- [ ] **Keep past broadcasts.** The rows "yesterday", "two days ago" and "last days" show only what the downloaded guide still lists, and many guides keep one past day or none. The guides of an Enigma2 receiver, Plex and Jellyfin are already remembered; guides by link are not.
 - [ ] **Channel logos from another site.** They are used only when on the same site as the guide, so most guides show none.
 - [ ] **Series listed as films.** Some guides give series episodes a film category without a season number; a few can slip into the rows.
