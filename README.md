@@ -60,6 +60,12 @@ All films, channels and posters here are made up (sample data).
 
 Antenarr needs only Python 3, no extra libraries. It talks to Plex and Jellyfin through their APIs on your local network and never touches your film files.
 
+## Works with
+
+- **Enigma2 receivers with OpenWebif** (for example VU+, Dreambox, Zgemma or Octagon): their own TV guide, see [The guide of your receiver](#the-guide-of-your-receiver). Tried on one receiver only, a Zgemma H9 Twin with openATV.
+- **Dispatcharr:** under **TV guide** give `http://<address>:9191/output/epg` as your own link. Tried with one installation. Films are found when the guides loaded into Dispatcharr have categories. This link identifies channels by their number, so check your ticks after renumbering them.
+- **Tvheadend** (not tried yet): `http://<address>:9981/xmltv/channels`. By default Tvheadend asks for a digest sign-in, which a link cannot carry: the address alone, or with a name and password in it, does not work. Going by its source code, a link with a persistent authentication code should work (`http://<address>:9981/xmltv/channels?auth=<code>`; the code also allows watching, so keep it to yourself), or access without a password for the computer Antenarr runs on.
+
 ## Tested TV guides
 
 The ready guides in **Settings** are the ones below. The first table was tried on 28 December 2026, each with every channel ticked, on a container with 512 MB of memory and made-up Plex and Jellyfin libraries (memory use stayed under 130 MB). These guides are third-party services with their own terms: Antenarr is not a party to them, so check the terms before you use a guide. Addresses and terms can change.

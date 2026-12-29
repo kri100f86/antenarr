@@ -18,3 +18,4 @@ Adding films works with a real Radarr. Rough edges:
 - [ ] **Keep past broadcasts.** The rows "yesterday", "two days ago" and "last days" show only what the downloaded guide still lists, and many guides keep one past day or none. The guides of an Enigma2 receiver, Plex and Jellyfin are already remembered; guides by link are not.
 - [ ] **Channel logos from another site.** They are used only when on the same site as the guide, so most guides show none.
 - [ ] **Series listed as films.** Some guides give series episodes a film category without a season number; a few can slip into the rows.
+- [ ] **Tvheadend as a source.** Its TV guide as a choice in Settings, like the receiver, Plex and Jellyfin, with its sign-in. For now it can only be given as your own link (see [Works with](README.md#works-with)). For later, when someone asks for it.
