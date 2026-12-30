@@ -14,6 +14,14 @@ Adding films works with a real Radarr. Rough edges:
   - The list address has its own secret key, because the panel is behind a password.
   - A film stays on the list longer than its broadcast. Warn not to switch on "Clean Library Level" in Radarr for this: it can unmonitor or delete films.
 
+## TV series
+
+A big feature, not started yet: films come first.
+
+- [ ] **Series from your library that are on TV.** Show them in the panel and in the rows in Plex and Jellyfin: recognise the series and, when the guide gives them, the season and episode.
+- [ ] **Add missing series and episodes to Sonarr**, the way films are added to Radarr.
+- The hard part: TV guides often give no season or episode number, or number them differently from the series database. This is tied to "Series listed as films" under [TV guide](#tv-guide).
+
 ## Web panel
 
 - [ ] **URL Base.** A setting like "URL Base" in Radarr and Sonarr, so the app can run under a sub-path such as `http://IP:8484/antenarr`, also behind a reverse proxy. Empty by default, which works as today. Links, forms, redirects, sign-in and the app's own files all have to include the prefix.
